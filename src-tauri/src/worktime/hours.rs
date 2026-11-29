@@ -1,7 +1,7 @@
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate};
 use regex::Regex;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::AppHandle;
@@ -850,32 +850,15 @@ pub async fn get_work_times(
 
     if let Some(ref ce) = clean_erp {
         if !wt_list.is_empty() {
-            let erps_in_list: HashSet<String> = wt_list
-                .iter()
-                .filter_map(|item| {
-                    let s = item
-                        .get("erp")
-                        .or_else(|| item.get("userErp"))
-                        .map(val_as_str)
-                        .unwrap_or_default();
-                    let t = s.trim().to_string();
-                    if t.is_empty() {
-                        None
-                    } else {
-                        Some(t)
-                    }
-                })
-                .collect();
-            if erps_in_list.len() > 1 {
-                wt_list.retain(|item| {
-                    item.get("erp")
-                        .or_else(|| item.get("userErp"))
-                        .map(val_as_str)
-                        .unwrap_or_default()
-                        .trim()
-                        == ce.trim()
-                });
-            }
+            wt_list.retain(|item| {
+                let row_erp = item
+                    .get("erp")
+                    .or_else(|| item.get("userErp"))
+                    .map(val_as_str)
+                    .unwrap_or_default();
+                let trimmed = row_erp.trim();
+                trimmed.is_empty() || trimmed == ce.trim()
+            });
         }
     }
 
@@ -1141,11 +1124,7 @@ pub async fn generate_declare_plan(
     let plan_end = end_date
         .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
         .unwrap_or(today);
-    let end_ms_today = if end_date.is_some() {
-        local_end_of_day_ms(plan_end)
-    } else {
-        local_midnight_ms(plan_end)
-    };
+    let end_ms_today = local_end_of_day_ms(plan_end);
 
     let ed = days_in_month(today.year(), e_m);
     let quarter_end_d = NaiveDate::from_ymd_opt(today.year(), e_m, ed).unwrap_or(today);
@@ -1450,28 +1429,48 @@ pub async fn generate_declare_plan(
                 log_line(app, "⏹ 已中止填报。");
                 return Ok(Vec::new());
             }
+            if task_idx >= all_gap_tasks.len() {
+                break;
+            }
             let cur_existing = daily_totals.get(d_ms).copied().unwrap_or(0.0);
-            let day_capacity = ((max_daily_hours - cur_existing) * 100.0).round() / 100.0;
-            if day_capacity <= 0.05 {
-                continue;
+            let mut day_capacity = ((max_daily_hours - cur_existing) * 100.0).round() / 100.0;
+            let mut day_budget = fixed.min(day_capacity);
+            while day_budget > 0.05 && task_idx < all_gap_tasks.len() {
+                let h_to_allocate = ((day_budget.min(task_remaining_hours)) * 100.0).round() / 100.0;
+                if h_to_allocate <= 0.05 {
+                    if task_remaining_hours <= 0.05 {
+                        task_idx += 1;
+                        if task_idx < all_gap_tasks.len() {
+                            task_remaining_hours = all_gap_tasks[task_idx].gap_hours;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                let curr_task = &all_gap_tasks[task_idx];
+                let key = (
+                    *d_ms,
+                    curr_task.task_code.clone(),
+                    curr_task.task_name.clone(),
+                    curr_task.card_id,
+                );
+                *allocations.entry(key).or_insert(0.0) += h_to_allocate;
+                let new_total = daily_totals.get(d_ms).copied().unwrap_or(0.0) + h_to_allocate;
+                daily_totals.insert(*d_ms, new_total);
+                day_capacity = ((max_daily_hours - new_total) * 100.0).round() / 100.0;
+                day_budget = ((day_budget - h_to_allocate).min(day_capacity) * 100.0).round() / 100.0;
+                task_remaining_hours -= h_to_allocate;
+                if task_remaining_hours <= 0.05 {
+                    task_idx += 1;
+                    if task_idx < all_gap_tasks.len() {
+                        task_remaining_hours = all_gap_tasks[task_idx].gap_hours;
+                    } else {
+                        break;
+                    }
+                }
             }
-            let h_to_allocate = fixed.min(day_capacity);
-            if h_to_allocate <= 0.05 {
-                continue;
-            }
-            let curr_task = &all_gap_tasks[task_idx];
-            let key = (
-                *d_ms,
-                curr_task.task_code.clone(),
-                curr_task.task_name.clone(),
-                curr_task.card_id,
-            );
-            *allocations.entry(key).or_insert(0.0) += h_to_allocate;
-            daily_totals.insert(*d_ms, cur_existing + h_to_allocate);
-            task_remaining_hours -= h_to_allocate;
-            if task_remaining_hours <= 0.0 && task_idx + 1 < all_gap_tasks.len() {
-                task_idx += 1;
-                task_remaining_hours = all_gap_tasks[task_idx].gap_hours;
+            if task_idx >= all_gap_tasks.len() {
+                break;
             }
         }
     } else {
@@ -1854,10 +1853,10 @@ pub async fn count_work_time(
         .unwrap_or_else(|| "默认团队".to_string());
     let (s_m, e_m) = get_quarter(today.year(), today.month());
     let start_d = NaiveDate::from_ymd_opt(today.year(), s_m, 1).unwrap_or(today);
-    let end_day = days_in_month(today.year(), e_m).min(30);
+    let end_day = days_in_month(today.year(), e_m);
     let end_d = NaiveDate::from_ymd_opt(today.year(), e_m, end_day).unwrap_or(today);
     let start_ms = local_midnight_ms(start_d);
-    let end_ms = local_midnight_ms(end_d);
+    let end_ms = local_end_of_day_ms(end_d);
 
     log_line(
         app,
@@ -1871,7 +1870,7 @@ pub async fn count_work_time(
         .chain(invalid)
         .filter(|s| {
             let s_end = s.get("endDate").and_then(val_as_i64).unwrap_or(0);
-            start_ms < s_end && s_end < end_ms
+            start_ms <= s_end && s_end <= end_ms
         })
         .collect();
     log_line(app, format!("📦 共 {} 个迭代纳入统计", sprints.len()));

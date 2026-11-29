@@ -96,6 +96,36 @@ const CN_HOLIDAYS: &[(&str, &str)] = &[
     ("2026-10-05", "国庆节"),
     ("2026-10-06", "国庆节"),
     ("2026-10-07", "国庆节"),
+    // 2027 (国务院办公厅 国办发明电〔2026〕10号)
+    ("2027-01-01", "元旦"),
+    ("2027-01-02", "元旦"),
+    ("2027-01-03", "元旦"),
+    ("2027-02-05", "春节"),
+    ("2027-02-06", "春节"),
+    ("2027-02-07", "春节"),
+    ("2027-02-08", "春节"),
+    ("2027-02-09", "春节"),
+    ("2027-02-10", "春节"),
+    ("2027-02-11", "春节"),
+    ("2027-02-12", "春节"),
+    ("2027-02-13", "春节"),
+    ("2027-04-03", "清明节"),
+    ("2027-04-04", "清明节"),
+    ("2027-04-05", "清明节"),
+    ("2027-05-01", "劳动节"),
+    ("2027-05-02", "劳动节"),
+    ("2027-05-03", "劳动节"),
+    ("2027-05-04", "劳动节"),
+    ("2027-05-05", "劳动节"),
+    ("2027-06-09", "端午节"),
+    ("2027-09-15", "中秋节"),
+    ("2027-10-01", "国庆节"),
+    ("2027-10-02", "国庆节"),
+    ("2027-10-03", "国庆节"),
+    ("2027-10-04", "国庆节"),
+    ("2027-10-05", "国庆节"),
+    ("2027-10-06", "国庆节"),
+    ("2027-10-07", "国庆节"),
 ];
 
 const CN_IN_LIEU_WORKDAYS: &[&str] = &[
@@ -121,6 +151,12 @@ const CN_IN_LIEU_WORKDAYS: &[&str] = &[
     "2026-05-09",
     "2026-09-20",
     "2026-10-10",
+    // 2027
+    "2027-01-31",
+    "2027-02-14",
+    "2027-05-08",
+    "2027-09-26",
+    "2027-10-09",
 ];
 
 pub fn get_day_info(d: NaiveDate) -> Value {
@@ -184,16 +220,19 @@ pub fn get_quarter(year: i32, month: u32) -> (u32, u32) {
 }
 
 pub fn days_in_month(year: i32, month: u32) -> u32 {
+    if !(1..=12).contains(&month) {
+        return 30;
+    }
+    let safe_year = year.clamp(1900, 2100);
     let (ny, nm) = if month == 12 {
-        (year + 1, 1)
+        (safe_year + 1, 1)
     } else {
-        (year, month + 1)
+        (safe_year, month + 1)
     };
-    let next_first = NaiveDate::from_ymd_opt(ny, nm, 1).expect("valid date");
-    next_first
-        .pred_opt()
-        .expect("valid pred")
-        .day()
+    NaiveDate::from_ymd_opt(ny, nm, 1)
+        .and_then(|d| d.pred_opt())
+        .map(|d| d.day())
+        .unwrap_or(30)
 }
 
 pub fn local_midnight_ms(d: NaiveDate) -> i64 {
@@ -207,7 +246,7 @@ pub fn local_midnight_ms(d: NaiveDate) -> i64 {
 }
 
 pub fn local_end_of_day_ms(d: NaiveDate) -> i64 {
-    let ndt = d.and_hms_opt(23, 59, 59).expect("end of day");
+    let ndt = d.and_hms_milli_opt(23, 59, 59, 999).expect("end of day");
     Local
         .from_local_datetime(&ndt)
         .earliest()

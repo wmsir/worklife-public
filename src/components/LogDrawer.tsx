@@ -41,6 +41,7 @@ export function LogDrawer() {
   const [keepAliveMouseNudge, setKeepAliveMouseNudge] = useState(true);
   const [keepAliveMouseNudgeIntervalSecs, setKeepAliveMouseNudgeIntervalSecs] = useState(0);
   const [keepAliveBusy, setKeepAliveBusy] = useState(false);
+  const [mouseToggleBusy, setMouseToggleBusy] = useState(false);
   const [filterText, setFilterText] = useState("");
   const [showAllLogs, setShowAllLogs] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -87,8 +88,9 @@ export function LogDrawer() {
   }, [filteredLogs, showAllLogs]);
 
   const toggleKeepAliveMouseNudge = async () => {
-    if (keepAliveBusy) return;
+    if (keepAliveBusy || mouseToggleBusy) return;
     const next = !keepAliveMouseNudge;
+    setMouseToggleBusy(true);
     setKeepAliveMouseNudge(next);
     try {
       const cfg = await api.getApiConfig();
@@ -105,6 +107,8 @@ export function LogDrawer() {
     } catch (err) {
       setKeepAliveMouseNudge(!next);
       toast.error(`切换鼠标防呆设置失败: ${err}`);
+    } finally {
+      setMouseToggleBusy(false);
     }
   };
 

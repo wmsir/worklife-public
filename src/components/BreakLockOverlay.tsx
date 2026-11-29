@@ -33,6 +33,9 @@ function playBreakChime(kind: "start" | "done") {
       osc.start(t0);
       osc.stop(t0 + 0.45);
     });
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 1200);
   } catch {
     // Ignore blocked audio context
   }

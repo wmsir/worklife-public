@@ -11,6 +11,7 @@ import {
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { ApplyTemplateModal } from "../components/ApplyTemplateModal";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { DatePicker } from "../components/DatePicker";
 import { api } from "../lib/api";
 import { formatDateZh, todayYmd } from "../lib/date";
@@ -57,25 +58,78 @@ export function TemplatesPage() {
   };
 
   useEffect(() => {
-    if (!draft.id) {
+    const saved = templates.find((t) => t.id === draft.id);
+    const matchesSaved =
+      Boolean(saved) &&
+      saved?.workdaysOnly === draft.workdaysOnly &&
+      JSON.stringify(saved?.steps) === JSON.stringify(draft.steps);
+
+    if (draft.id && matchesSaved) {
+      let cancelled = false;
+      api
+        .previewTemplate(draft.id, previewStart)
+        .then((res) => {
+          if (!cancelled) {
+            setPreviewItems(res.steps);
+            setPreviewEndDate(res.endDate);
+          }
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    // Compute live preview directly from unsaved draft steps
+    if (draft.steps.length === 0) {
       setPreviewItems([]);
       setPreviewEndDate("");
       return;
     }
-    let cancelled = false;
-    api
-      .previewTemplate(draft.id, previewStart)
-      .then((res) => {
-        if (!cancelled) {
-          setPreviewItems(res.steps);
-          setPreviewEndDate(res.endDate);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
+    const isWeekday = (d: Date) => d.getDay() !== 0 && d.getDay() !== 6;
+    const fmt = (d: Date) => {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
     };
-  }, [draft.id, previewStart, templates]);
+    const [sy, sm, sd] = previewStart.split("-").map(Number);
+    const base = new Date(sy, (sm || 1) - 1, sd || 1);
+    if (draft.workdaysOnly) {
+      while (!isWeekday(base)) base.setDate(base.getDate() + 1);
+    }
+    const addOffset = (start: Date, offset: number) => {
+      const cur = new Date(start);
+      if (!draft.workdaysOnly) {
+        cur.setDate(cur.getDate() + Math.max(0, offset));
+        return cur;
+      }
+      let rem = Math.max(0, offset);
+      while (rem > 0) {
+        cur.setDate(cur.getDate() + 1);
+        if (isWeekday(cur)) rem -= 1;
+      }
+      return cur;
+    };
+    let maxEnd = "";
+    const items: PreviewStepItem[] = draft.steps.map((st) => {
+      const sDate = addOffset(base, st.offsetDays);
+      const dur = Math.max(1, st.durationDays || 1);
+      const eDate = addOffset(sDate, dur - 1);
+      const dateStr = fmt(sDate);
+      const endStr = fmt(eDate);
+      if (!maxEnd || endStr > maxEnd) maxEnd = endStr;
+      return {
+        title: dur > 1 ? `${st.title}（共${dur}天，至${endStr.slice(5)}）` : st.title,
+        startDate: dateStr,
+        endDate: endStr,
+        durationDays: dur,
+        time: st.time ?? null,
+      };
+    });
+    setPreviewItems(items);
+    setPreviewEndDate(maxEnd);
+  }, [draft.id, draft.steps, draft.workdaysOnly, previewStart, templates]);
 
   const updateStep = (idx: number, patch: Partial<TemplateStep>) => {
     setDraft((prev) => ({
@@ -136,6 +190,13 @@ export function TemplatesPage() {
 
   const handleDelete = async () => {
     if (!draft.id) return;
+    const ok = await confirmDialog({
+      title: "删除排期模板",
+      description: `确定删除排期模板「${draft.name}」吗？`,
+      confirmText: "删除",
+      tone: "danger",
+    });
+    if (!ok) return;
     try {
       await deleteTemplate(draft.id);
       toast.success("模板已删除");

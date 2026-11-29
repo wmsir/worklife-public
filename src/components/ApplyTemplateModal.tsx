@@ -49,11 +49,12 @@ export function ApplyTemplateModal({
 
   useEffect(() => {
     if (!open) return;
-    setTemplateId(defaultTemplateId || templates[0]?.id || "");
-    setProjectId(defaultProjectId || projects[0]?.id || "work");
+    const st = useAppStore.getState();
+    setTemplateId(defaultTemplateId || st.templates[0]?.id || "");
+    setProjectId(defaultProjectId || st.projects[0]?.id || "work");
     setStartDate(defaultStartDate || todayYmd());
     setTaskCode(defaultTaskCode || "");
-  }, [open, defaultTemplateId, defaultProjectId, defaultStartDate, defaultTaskCode, templates, projects]);
+  }, [open, defaultTemplateId, defaultProjectId, defaultStartDate, defaultTaskCode]);
 
   useEffect(() => {
     if (!open || !templateId || !startDate) return;

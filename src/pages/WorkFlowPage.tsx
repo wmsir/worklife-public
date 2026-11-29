@@ -121,6 +121,16 @@ const DEFAULT_FLOW_STEPS: FlowStepDef[] = [
   { id: 140, key: "uat_verify", name: "UAT验收", desc: "转测试/业务验收 (自动转经办人)" },
 ];
 
+function isSummaryMatchingInput(
+  sum: TaskSummary | null,
+  rawCode: string,
+): sum is TaskSummary {
+  if (!sum) return false;
+  const q = rawCode.trim().toLowerCase();
+  if (!q) return false;
+  return sum.code.toLowerCase() === q || String(sum.card_id) === q;
+}
+
 function buildHandlerFromMember(m: MemberOption, fallback?: Partial<HandlerDict>): HandlerDict {
   const raw = m.raw || {};
   return {
@@ -167,6 +177,7 @@ export function WorkFlowPage() {
 
   const codeInput = flow.codeInput;
   const summary = flow.summary as TaskSummary | null;
+  const matchedSummary = isSummaryMatchingInput(summary, codeInput) ? summary : null;
   const cardChecklist = flow.cardChecklist as Record<string, ChecklistItem[]>;
   const selectedStages = flow.selectedStages;
   const planDate = flow.planDate;
@@ -174,7 +185,21 @@ export function WorkFlowPage() {
     Record<AttachmentType, UploadedAttachInfo>
   >;
 
-  const setCodeInput = (val: string) => patchFlow({ codeInput: val });
+  const setCodeInput = (val: string) => {
+    const stale = summary && !isSummaryMatchingInput(summary, val);
+    if (stale) {
+      setStageStatus({});
+      setFlowStepState({});
+      patchFlow({
+        codeInput: val,
+        summary: null,
+        uploadedAttachments: {},
+        cardChecklist: {},
+      });
+    } else {
+      patchFlow({ codeInput: val });
+    }
+  };
   const setPlanDate = (val: string) => patchFlow({ planDate: val });
   const setSelectedStages = (
     updater: string[] | ((prev: string[]) => string[]),
@@ -250,6 +275,8 @@ export function WorkFlowPage() {
   const [tagsOpen, setTagsOpen] = useState(false);
 
   const autoQueriedCodeRef = useRef<string>("");
+  const uatInitializedRef = useRef<boolean>(false);
+  const querySeqRef = useRef<number>(0);
 
   // Load constants and defaults from sidecar / settings
   useEffect(() => {
@@ -274,11 +301,15 @@ export function WorkFlowPage() {
         if (tpls && typeof tpls === "object") setTemplatesMap(tpls);
         if (defDev) setDefaultDevHandler(defDev);
 
-        const cfgUat = settings?.worktime.uat_default_handler;
-        if (cfgUat && typeof cfgUat === "object" && (cfgUat as HandlerDict).name) {
-          setUatHandler((prev) => ({ ...prev, ...(cfgUat as Partial<HandlerDict>) }));
-        } else if (defUat) {
-          setUatHandler(defUat);
+        if (!uatInitializedRef.current) {
+          const cfgUat = settings?.worktime.uat_default_handler;
+          if (cfgUat && typeof cfgUat === "object" && (cfgUat as HandlerDict).name) {
+            setUatHandler((prev) => ({ ...prev, ...(cfgUat as Partial<HandlerDict>) }));
+            uatInitializedRef.current = true;
+          } else if (defUat) {
+            setUatHandler(defUat);
+            uatInitializedRef.current = true;
+          }
         }
 
         if (Array.isArray(calcDate) && calcDate.length >= 1) {
@@ -341,12 +372,15 @@ export function WorkFlowPage() {
       return;
     }
 
+    const seq = ++querySeqRef.current;
     setQuerying(true);
     try {
       const info = await wtCall<TaskSummary>("query_task_summary", { task_id: raw });
+      if (seq !== querySeqRef.current) return;
       let cid = Number(info?.card_id || 0);
       if (!cid || Number.isNaN(cid)) {
         cid = await wtCall<number>("resolve_card_id", { task_or_card_id: raw });
+        if (seq !== querySeqRef.current) return;
       }
       const normalized: TaskSummary = {
         ...info,
@@ -360,30 +394,50 @@ export function WorkFlowPage() {
             { card_id: cid },
           ).catch(() => null)
         : null;
+      if (seq !== querySeqRef.current) return;
       const fetchedAt = nowDateTimeStr();
       const fetchedAtMs = Date.now();
       setNowMs(fetchedAtMs);
-      patchFlow((prev) => ({
-        codeInput: normalized.code,
-        summary: normalized as unknown as Record<string, unknown>,
-        planDate: normalized.plan_test_date_str || prev.planDate,
-        cardChecklist:
-          chkRes && typeof chkRes === "object"
-            ? (chkRes as Record<string, unknown[]>)
-            : prev.cardChecklist,
-        queriedAt: fetchedAt,
-        queriedAtMs: fetchedAtMs,
-      }));
+      let switchedCard = false;
+      patchFlow((prev) => {
+        const prevCid = (prev.summary as TaskSummary | null)?.card_id;
+        const isOtherCard = prevCid !== normalized.card_id;
+        switchedCard = isOtherCard;
+        return {
+          codeInput: normalized.code,
+          summary: normalized as unknown as Record<string, unknown>,
+          planDate: isOtherCard
+            ? normalized.plan_test_date_str || ""
+            : normalized.plan_test_date_str || prev.planDate,
+          cardChecklist:
+            chkRes && typeof chkRes === "object"
+              ? (chkRes as Record<string, unknown[]>)
+              : isOtherCard
+                ? {}
+                : prev.cardChecklist,
+          ...(isOtherCard ? { uploadedAttachments: {} } : {}),
+          queriedAt: fetchedAt,
+          queriedAtMs: fetchedAtMs,
+        };
+      });
+      if (switchedCard) {
+        setStageStatus({});
+        setFlowStepState({});
+      }
       if (chkRes && typeof chkRes === "object") {
         applyChecklistSelectionsFromApi(chkRes);
       }
 
       toast.success(`已获取卡片详情：${normalized.code} (#${cid})`);
     } catch (e) {
-      toast.error(`查询任务失败: ${String(e)}`);
-      pushLog(`❌ [流转页] 查询任务 [${raw}] 失败: ${String(e)}`);
+      if (seq === querySeqRef.current) {
+        toast.error(`查询任务失败: ${String(e)}`);
+        pushLog(`❌ [流转页] 查询任务 [${raw}] 失败: ${String(e)}`);
+      }
     } finally {
-      setQuerying(false);
+      if (seq === querySeqRef.current) {
+        setQuerying(false);
+      }
     }
   };
 
@@ -401,7 +455,7 @@ export function WorkFlowPage() {
   }, [searchParams, Boolean(user)]);
 
   const ensureCardId = async (): Promise<number> => {
-    if (summary?.card_id) return summary.card_id;
+    if (matchedSummary?.card_id) return matchedSummary.card_id;
     const raw = codeInput.trim();
     if (!raw) {
       throw new Error("请先在上方输入任务号或卡片 ID");
@@ -462,9 +516,9 @@ export function WorkFlowPage() {
         setCardChecklist(refreshed);
       }
 
-      const taskCode = summary?.code || codeInput.trim();
+      const taskCode = matchedSummary?.code || codeInput.trim();
       if (taskCode && !/^\d+$/.test(taskCode)) {
-        await ensureLedgerTask(taskCode, summary?.name || taskCode);
+        await ensureLedgerTask(taskCode, matchedSummary?.name || taskCode);
         await appendTaskMd(
           taskCode,
           `- ${nowDateTimeStr()} 提交检查单 [${selectedStages.join(", ")}] -> 成功 ${succ}/${vals.length}`,
@@ -500,13 +554,13 @@ export function WorkFlowPage() {
       const dateMs = await resolvePlanMs(planDate.trim());
       await wtCall("set_card_plan_test_date", { card_id: cid, date_ms: dateMs });
 
-      const taskCode = summary?.code || codeInput.trim();
+      const taskCode = matchedSummary?.code || codeInput.trim();
       if (taskCode && !/^\d+$/.test(taskCode)) {
-        await ensureLedgerTask(taskCode, summary?.name || taskCode);
+        await ensureLedgerTask(taskCode, matchedSummary?.name || taskCode);
         await taskUpdate(taskCode, { planTestDate: planDate.trim() }).catch(() => {});
       }
       toast.success(`已设置计划提测日期为 ${planDate.trim()}`);
-      await handleQuery(summary?.code || codeInput);
+      await handleQuery(matchedSummary?.code || codeInput);
     } catch (e) {
       toast.error(`保存计划提测日期失败: ${String(e)}`);
     } finally {
@@ -516,6 +570,10 @@ export function WorkFlowPage() {
 
   const handleSaveDefaultUat = async () => {
     if (!settings) return;
+    if (!uatHandler.name.trim() || !uatHandler.erp.trim()) {
+      toast.error("请先从成员列表选择完整的验收人（包含姓名与 ERP）");
+      return;
+    }
     try {
       await saveSettings({
         ...settings,
@@ -544,7 +602,7 @@ export function WorkFlowPage() {
       const cid = await ensureCardId();
       await wtCall("set_card_handler", { card_id: cid, handler: uatHandler });
       toast.success(`卡片 [${cid}] 经办人已变更为 ${uatHandler.name}`);
-      await handleQuery(summary?.code || codeInput);
+      await handleQuery(matchedSummary?.code || codeInput);
     } catch (e) {
       toast.error(`变更经办人失败: ${String(e)}`);
     } finally {
@@ -553,9 +611,9 @@ export function WorkFlowPage() {
   };
 
   const syncLedgerOnFlowSuccess = async (reachedSid: number, label: string) => {
-    const taskCode = summary?.code || codeInput.trim();
+    const taskCode = matchedSummary?.code || codeInput.trim();
     if (!taskCode || /^\d+$/.test(taskCode)) return;
-    await ensureLedgerTask(taskCode, summary?.name || taskCode);
+    await ensureLedgerTask(taskCode, matchedSummary?.name || taskCode);
     if (reachedSid >= 110) {
       await taskUpdate(taskCode, { status: "已提测" }).catch(() => {});
     }
@@ -602,7 +660,7 @@ export function WorkFlowPage() {
       }));
       await syncLedgerOnFlowSuccess(step.id, `单步流转至【${step.name} (${step.id})】`);
       toast.success(`卡片 [${cid}] 已流转至【${step.name}】`);
-      await handleQuery(summary?.code || codeInput);
+      await handleQuery(matchedSummary?.code || codeInput);
     } catch (e) {
       const msg = String(e);
       setFlowStepState((prev) => ({
@@ -629,7 +687,7 @@ export function WorkFlowPage() {
       let rdFilePath: string | undefined;
       let prodFilePath: string | undefined;
       if (autoUploadLocalAttach && (!uploadedAttachments.dev || !uploadedAttachments.design)) {
-        const refTaskCode = (summary?.code || codeInput || "").trim();
+        const refTaskCode = (matchedSummary?.code || codeInput || "").trim();
         if (refTaskCode) {
           const localDocs = await api.taskGetWorkspaceDocs(refTaskCode).catch(() => []);
           if (!uploadedAttachments.design) {
@@ -652,7 +710,7 @@ export function WorkFlowPage() {
           plan_date_ms: dateMs,
           uat_handler: uatHandler,
           dev_handler: currentDevHandler,
-          current_status_id: summary?.card_status_id ?? undefined,
+          current_status_id: matchedSummary?.card_status_id ?? undefined,
           auto_set_date: autoSetDate,
           auto_set_handler: autoSetHandler,
           rd_file_info: uploadedAttachments.dev,
@@ -688,7 +746,7 @@ export function WorkFlowPage() {
           );
         }
       }
-      await handleQuery(summary?.code || codeInput);
+      await handleQuery(matchedSummary?.code || codeInput);
     } catch (e) {
       toast.error(`流水线流转失败: ${String(e)}`);
     } finally {
@@ -705,7 +763,8 @@ export function WorkFlowPage() {
     }
   };
 
-  const targetRefStr = summary?.code || codeInput.trim() || String(summary?.card_id || "");
+  const targetRefStr =
+    matchedSummary?.code || codeInput.trim() || String(matchedSummary?.card_id || "");
 
   return (
     <div className="space-y-5 pb-8">
@@ -1187,10 +1246,21 @@ export function WorkFlowPage() {
               <MemberSelect
                 value={uatHandler.name}
                 disabled={flowBusy}
-                onChange={(name) =>
-                  setUatHandler((prev) => ({ ...prev, name, userName: name }))
-                }
-                onPick={(m) => setUatHandler((prev) => buildHandlerFromMember(m, prev))}
+                onChange={(name) => {
+                  uatInitializedRef.current = true;
+                  setUatHandler((prev) => ({
+                    ...prev,
+                    name,
+                    userName: name,
+                    erp: "",
+                    email: "",
+                    orgTierName: "",
+                  }));
+                }}
+                onPick={(m) => {
+                  uatInitializedRef.current = true;
+                  setUatHandler(buildHandlerFromMember(m));
+                }}
                 placeholder="选择 UAT 验收人..."
                 className="min-w-[190px] flex-1"
               />
@@ -1270,7 +1340,7 @@ export function WorkFlowPage() {
 
       <TagsDialog
         open={tagsOpen}
-        cardIdOrCode={summary?.card_id || codeInput}
+        cardIdOrCode={matchedSummary?.card_id || codeInput}
         onClose={() => setTagsOpen(false)}
       />
     </div>

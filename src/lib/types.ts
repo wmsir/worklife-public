@@ -410,6 +410,151 @@ export interface WeeklyReportSummary {
   path: string;
 }
 
+export type WeeklyTaskFieldKey =
+  | "code"
+  | "name"
+  | "progress"
+  | "status"
+  | "issue"
+  | "needHelp"
+  | "sprint"
+  | "dates"
+  | "repos"
+  | "mdSummary";
+
+export type WeeklyExportLayout = "table" | "list" | "plain";
+
+export interface WeeklyTaskNote {
+  issue: string;
+  needHelp: boolean;
+  helpDetail: string;
+}
+
+export interface WeeklyReportSections {
+  includeHeader: boolean;
+  includeCompletedTodos: boolean;
+  includeNextPlan: boolean;
+  includeSummaryIssue: boolean;
+  includePomodoro: boolean;
+}
+
+export interface WeeklyExportPreset {
+  id: string;
+  name: string;
+  fields: WeeklyTaskFieldKey[];
+  layout: WeeklyExportLayout;
+  sections: WeeklyReportSections;
+  defaultIssue: string;
+  defaultNeedHelp: string;
+}
+
+export interface WeeklyExportConfig {
+  activePresetId: string;
+  fields: WeeklyTaskFieldKey[];
+  layout: WeeklyExportLayout;
+  sections: WeeklyReportSections;
+  defaultIssue: string;
+  defaultNeedHelp: string;
+  customPresets: WeeklyExportPreset[];
+  taskNotesByReport: Record<string, Record<string, WeeklyTaskNote>>;
+}
+
+export interface PolicyKvEntry {
+  on: boolean;
+  key: string;
+  value: string;
+}
+
+export type PolicyBodyType =
+  | "none"
+  | "form-data"
+  | "urlencoded"
+  | "raw"
+  | "binary"
+  | "graphql";
+
+export type PolicyRawSubLabel = "Text" | "JSON" | "JavaScript" | "HTML" | "XML";
+
+export interface PolicyHttpRequest {
+  method: string;
+  url: string;
+  params: PolicyKvEntry[];
+  headers: PolicyKvEntry[];
+  bodyType: PolicyBodyType;
+  rawBody: string;
+  formData: PolicyKvEntry[];
+  urlencoded: PolicyKvEntry[];
+  binaryFilePath?: string | null;
+  binaryBase64?: string | null;
+  timeoutMs: number;
+}
+
+export interface PolicyHttpResponse {
+  status: number;
+  statusText: string;
+  ok: boolean;
+  elapsedMs: number;
+  contentType: string;
+  sizeBytes: number;
+  headers: [string, string][];
+  bodyText: string;
+  isPdf: boolean;
+  pdfSource: string;
+  pdfBase64: string | null;
+  pdfBytesLen: number;
+  extractedPolicyNo: string | null;
+}
+
+export interface PolicyPreviewState {
+  preset: "guarantee" | "policy" | string;
+  method: string;
+  url: string;
+  params: PolicyKvEntry[];
+  headers: PolicyKvEntry[];
+  bodyType: PolicyBodyType;
+  rawSubLabel: PolicyRawSubLabel;
+  rawBody: string;
+  formData: PolicyKvEntry[];
+  urlencoded: PolicyKvEntry[];
+  graphqlBody: string;
+  timeoutMs: number;
+  filePrefix: string;
+  autoDownload: boolean;
+  autoSwitch: boolean;
+}
+
+export interface PolicyPipelineState {
+  baseUrl: string;
+  policyNo: string;
+  kind: string;
+  jointBusinessCode: string;
+  loginName: string;
+  actionType: string;
+  businessType: string;
+  timeoutSec: number;
+  enableStep1: boolean;
+  enableStep2: boolean;
+  enableStep3: boolean;
+}
+
+export interface PolicyHistoryItem {
+  id: string;
+  source: "preview" | "pipeline" | string;
+  policyNo: string;
+  kind: string;
+  jointBusinessCode: string;
+  url: string;
+  savedAt: string;
+  ok: boolean;
+  note: string;
+}
+
+export interface PolicyToolsConfig {
+  preview: PolicyPreviewState;
+  pipeline: PolicyPipelineState;
+  history: PolicyHistoryItem[];
+}
+
 export interface CnDayInfo {
   is_workday: boolean;
   day_type: "workday" | "in_lieu" | "holiday" | "weekend";
@@ -604,4 +749,106 @@ export interface WebhookPushResult {
   record: TencentDocPublishRecord;
   pushedRows: number;
   rawResponses: unknown[];
+}
+
+export interface BackupRestoreResult {
+  filesRestored: number;
+  totalBytes: number;
+  targetDir: string;
+  safetyBackupPath?: string | null;
+  message: string;
+}
+
+export interface AttendanceSoapConfig {
+  pushEnabled: boolean;
+  soapUrl: string;
+  soapNamespace: string;
+  sysId: string;
+  sysIdPass: string;
+  sysFlag: string;
+  userType: "1" | "2" | string;
+  userNum: string;
+  autoPushOnMiss: boolean;
+  lastAutoPushKey: string;
+}
+
+export type AttendanceTokenStatus = "unconfigured" | "valid" | "expired" | "offline" | string;
+
+export interface AttendanceDayRecord {
+  date: string;
+  month: number;
+  clock: string;
+  clockIn: string;
+  clockOut: string;
+  isSupplement: boolean;
+  isWorkday: boolean;
+  dayType: string;
+  dayLabel: string;
+  weekdayStr: string;
+  leaveType?: string | null;
+  status:
+    | "normal"
+    | "supplement"
+    | "missing"
+    | "pending_off"
+    | "pending_today"
+    | "leave"
+    | "rest"
+    | "overtime"
+    | "future"
+    | "untracked"
+    | string;
+  anomalyReason: string;
+  isTodayPendingOff: boolean;
+}
+
+export interface LeaveRecordItem {
+  rawDate: string;
+  startDate: string;
+  endDate: string;
+  leaveType: string;
+  days: number;
+}
+
+export interface AttendanceYearSnapshot {
+  jobNumber: number;
+  year: number;
+  fetchedAt: string;
+  today: string;
+  days: AttendanceDayRecord[];
+  leaves: LeaveRecordItem[];
+  pastMissDates: string[];
+  currentMonthMissDates: string[];
+  todayNeedsAttention: boolean;
+  todayRecord?: AttendanceDayRecord | null;
+  recentThreeDaysText: string;
+}
+
+export interface AttendanceConfig {
+  enabled: boolean;
+  apiUrl: string;
+  loginUrl: string;
+  jobNumber: number;
+  xToken: string;
+  tokenStatus: AttendanceTokenStatus;
+  tokenUpdatedAt: string;
+  heartbeatIntervalSecs: number;
+  lastHeartbeatAt: string;
+  autoRemindEnabled: boolean;
+  eveningRemindTime: string;
+  soap: AttendanceSoapConfig;
+  cachedSnapshot?: AttendanceYearSnapshot | null;
+}
+
+export interface AttendancePushResult {
+  ok: boolean;
+  responseSnippet: string;
+  message: string;
+  sentContent: string;
+}
+
+export interface AttendanceMissAlertEvent {
+  kind: "past_miss" | "evening_miss" | string;
+  dates: string[];
+  message: string;
 }

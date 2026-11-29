@@ -668,6 +668,7 @@ pub async fn execute_submit_mr(
     auto_approve_printcenter: bool,
     current_user_reviewer_id: &str,
     current_user_name: &str,
+    notify_reviewers: Option<bool>,
 ) -> Result<Vec<Value>, String> {
     engine.require_logged_in().await?;
     engine.clear_stop();
@@ -892,15 +893,22 @@ pub async fn execute_submit_mr(
             total_idx += 1;
         }
 
-        let wx_enabled = engine
-            .state
-            .read()
-            .await
-            .wechat_config
-            .get("enabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if !d_mrs.is_empty() && !reviewer_names.is_empty() && wx_enabled {
+        let (wx_enabled, wx_auto_mr) = {
+            let st = engine.state.read().await;
+            let enabled = st
+                .wechat_config
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let auto_mr = st
+                .wechat_config
+                .get("auto_notify_mr")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            (enabled, auto_mr)
+        };
+        let should_notify = notify_reviewers.unwrap_or(wx_auto_mr);
+        if !d_mrs.is_empty() && !reviewer_names.is_empty() && wx_enabled && should_notify {
             let mut member_map: HashMap<String, String> = HashMap::new();
             if let Ok(members) = hours::get_members(engine, app).await {
                 for m in members {

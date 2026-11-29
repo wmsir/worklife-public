@@ -338,7 +338,13 @@ export function ToolboxPage() {
         if (typeof val === "string" && val.startsWith('"') && val.endsWith('"')) {
           val = JSON.parse(val);
         } else {
-          val = JSON.parse(`"${jsonText.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`);
+          const raw = jsonText
+            .replace(/\\n/g, "\n")
+            .replace(/\\r/g, "\r")
+            .replace(/\\t/g, "\t")
+            .replace(/\\"/g, '"')
+            .replace(/\\\\/g, "\\");
+          val = raw;
         }
         const str = typeof val === "string" ? val : JSON.stringify(val, null, 2);
         try {

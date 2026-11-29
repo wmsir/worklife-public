@@ -374,7 +374,36 @@ impl WorktimeEngine {
         }
         if let Some(hdrs) = extra_headers {
             if !hdrs.is_empty() {
-                let h_str: Vec<String> = hdrs.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+                let h_str: Vec<String> = hdrs
+                    .iter()
+                    .map(|(k, v)| {
+                        let lk = k.trim().to_ascii_lowercase();
+                        let masked = if matches!(
+                            lk.as_str(),
+                            "authorization"
+                                | "x-token"
+                                | "token"
+                                | "cookie"
+                                | "api-key"
+                                | "x-api-key"
+                                | "password"
+                                | "secret"
+                        ) || lk.contains("token")
+                            || lk.contains("secret")
+                            || lk.contains("password")
+                        {
+                            if v.chars().count() > 6 {
+                                let head: String = v.chars().take(3).collect();
+                                format!("{head}***")
+                            } else {
+                                "***".to_string()
+                            }
+                        } else {
+                            v.clone()
+                        };
+                        format!("{k}: {masked}")
+                    })
+                    .collect();
                 req_desc.push_str(&format!(
                     "\n   ↳ [Header 参数]: {}",
                     truncate_chars(&h_str.join("; "), 200)

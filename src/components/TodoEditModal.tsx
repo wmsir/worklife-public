@@ -63,9 +63,10 @@ export function TodoEditModal({
       setTags(todo.tags ? [...todo.tags] : []);
       setSubtasks(todo.subtasks ? todo.subtasks.map((s) => ({ ...s })) : []);
     } else {
+      const storeProjects = useAppStore.getState().projects;
       setTitle("");
       setNote("");
-      setProjectId(defaultProjectId || projects[0]?.id || "work");
+      setProjectId(defaultProjectId || storeProjects[0]?.id || "work");
       setDate(defaultDate ?? "");
       setTime("");
       setPriority(2);
@@ -76,7 +77,7 @@ export function TodoEditModal({
     }
     setTagInput("");
     setSubInput("");
-  }, [open, todo, defaultProjectId, defaultDate, projects]);
+  }, [open, todo, defaultProjectId, defaultDate]);
 
   useEffect(() => {
     if (!open) return;

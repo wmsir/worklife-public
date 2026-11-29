@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { MemberSelect } from "../components/MemberSelect";
 import { TagsDialog } from "../components/TagsDialog";
 import { TaskCodeSelect } from "../components/TaskCodeSelect";
@@ -72,8 +73,13 @@ function parseReviewInfoFromInput(
 
   const apiMatch = s.match(/\/projects\/(.+?)\/reviews\/(\d+)/);
   if (apiMatch) {
+    const segs = apiMatch[1].replace(/%2F/gi, "/").split("/").filter(Boolean);
+    const proj =
+      segs.length >= 2
+        ? `${segs.slice(0, -1).join("!")}/${segs[segs.length - 1]}`
+        : segs.join("/");
     return {
-      project: apiMatch[1].replace(/%2F/gi, "!").replace(/\//, "!"),
+      project: proj,
       reviewId: apiMatch[2],
     };
   }
@@ -175,10 +181,20 @@ export function WorkMrPage() {
       .catch(() => {});
   }, []);
 
+  const initializedReposRef = useRef(false);
   useEffect(() => {
-    if (settings?.worktime) {
-      const projs = settings.worktime.branch_projects ?? [];
-      setAllProjects((prev) => (prev.length === 0 ? projs : prev));
+    if (!settings?.worktime) return;
+    const projs = settings.worktime.branch_projects ?? [];
+    setMergeProject((prev) => prev || projs[0] || "");
+    if (!initializedReposRef.current) {
+      initializedReposRef.current = true;
+      setAllProjects((prev) => {
+        const merged = [...prev];
+        for (const p of projs) {
+          if (!merged.includes(p)) merged.push(p);
+        }
+        return merged;
+      });
       setSelectedProjects((prev) => (prev.length === 0 ? projs : prev));
     }
   }, [settings]);
@@ -302,9 +318,17 @@ export function WorkMrPage() {
       setMatchedTags([]);
       return;
     }
+    let cancelled = false;
     wtCall<MatchedTag[]>("match_tags_by_projects", { projects: selectedProjects })
-      .then((res) => setMatchedTags(Array.isArray(res) ? res : []))
-      .catch(() => setMatchedTags([]));
+      .then((res) => {
+        if (!cancelled) setMatchedTags(Array.isArray(res) ? res : []);
+      })
+      .catch(() => {
+        if (!cancelled) setMatchedTags([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedProjects]);
 
   const handleAddCustomProject = () => {
@@ -397,6 +421,7 @@ export function WorkMrPage() {
           auto_approve_printcenter: autoApprovePc,
           current_user_reviewer_id: autoApprovePc ? myReviewerId.trim() : "",
           current_user_name: curName,
+          notify_reviewers: false,
         },
         (cbName, args) => {
           if (cbName === "update_status_cb" && args.length >= 2) {
@@ -422,19 +447,25 @@ export function WorkMrPage() {
 
       toast.success("批量提交 MR 处理完成");
 
-      // Auto-tag card based on modified repositories
+      const resultsArr = Array.isArray(mrResults) ? mrResults : [];
+      const succeededRepos = Array.from(
+        new Set(
+          resultsArr
+            .map((it) => String(it.project_path || it.project || "").trim())
+            .filter(Boolean),
+        ),
+      );
+
+      // Auto-tag card based on succeeded repositories only
       let appliedTags: string[] = [];
-      if (autoTag && derivedTaskCode) {
+      if (autoTag && derivedTaskCode && succeededRepos.length > 0) {
         try {
           const cid = await wtCall<number>("resolve_card_id", {
             task_or_card_id: derivedTaskCode,
           });
-          const tags =
-            matchedTags.length > 0
-              ? matchedTags
-              : await wtCall<MatchedTag[]>("match_tags_by_projects", {
-                  projects: selectedProjects,
-                });
+          const tags = await wtCall<MatchedTag[]>("match_tags_by_projects", {
+            projects: succeededRepos,
+          });
           if (cid && Array.isArray(tags) && tags.length > 0) {
             await wtCall("set_card_tags_batch", { card_id: cid, tags });
             appliedTags = tags.map((t) => t.name);
@@ -445,14 +476,13 @@ export function WorkMrPage() {
         }
       }
 
-      // Update offline ledger & task md
-      const resultsArr = Array.isArray(mrResults) ? mrResults : [];
+      // Update offline ledger & task md (only succeeded repos)
       const resolvedCode = resolveTaskCode(
         taskCode,
         cleanSrc,
         useAppStore.getState().tasks,
       );
-      if (resolvedCode) {
+      if (resolvedCode && succeededRepos.length > 0) {
         const latestMatch = useAppStore
           .getState()
           .tasks.find((t) => t.code.toLowerCase() === resolvedCode.toLowerCase());
@@ -460,7 +490,7 @@ export function WorkMrPage() {
           code: resolvedCode,
           name: latestMatch?.name || resolvedCode,
           branch: cleanSrc,
-          repos: selectedProjects,
+          repos: succeededRepos,
           tags: appliedTags,
           source: "submit_mr",
         });
@@ -622,6 +652,14 @@ export function WorkMrPage() {
       toast.error("请展开「指定 MR 一键通过」并填写评审人员 ID");
       return;
     }
+
+    const okConfirm = await confirmDialog({
+      title: `确认一键通过并合并 #${targetReviewId}？`,
+      description: `将对仓库「${targetProject}」的 MR #${targetReviewId} 执行审批通过并直接合入目标分支，此操作不可撤销。`,
+      confirmText: "确认审批合并",
+      tone: "warning",
+    });
+    if (!okConfirm) return;
 
     setMerging(true);
     try {

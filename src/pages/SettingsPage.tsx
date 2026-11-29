@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { WechatPreviewCard } from "../components/WechatPreviewCard";
 import { api, wtCall } from "../lib/api";
 import type { CookieRec, Settings, WechatConfig } from "../lib/types";
@@ -67,6 +68,13 @@ export function SettingsPage() {
       ? JSON.stringify(settings.worktime.branch_default_reviewers ?? {}, null, 2)
       : "{}",
   );
+  const [projectsText, setProjectsText] = useState<string>(() =>
+    settings ? (settings.worktime.branch_projects ?? []).join("\n") : "",
+  );
+  const draftDirtyRef = useRef(false);
+  const markDraftDirty = (dirty: boolean) => {
+    draftDirtyRef.current = dirty;
+  };
   const [saving, setSaving] = useState(false);
   const [resettingTpl, setResettingTpl] = useState(false);
   const [showSysIdPass, setShowSysIdPass] = useState(false);
@@ -94,17 +102,41 @@ export function SettingsPage() {
     })),
   );
 
+  const [reminderMinsInput, setReminderMinsInput] = useState(() => String(breakReminderMins));
+  const [durationMinsInput, setDurationMinsInput] = useState(() => String(breakDurationMins));
+
   useEffect(() => {
-    if (settings) {
-      const cloned = cloneSettings(settings);
-      const { next, filledAny } = fillMissingWechatTemplates(cloned.worktime.wechat_config);
-      cloned.worktime.wechat_config = next;
-      setDraft(cloned);
-      setPrefilledTplBanner(filledAny);
-      setReviewersJson(
-        JSON.stringify(settings.worktime.branch_default_reviewers ?? {}, null, 2),
+    setReminderMinsInput(String(breakReminderMins));
+  }, [breakReminderMins]);
+
+  useEffect(() => {
+    setDurationMinsInput(String(breakDurationMins));
+  }, [breakDurationMins]);
+
+  useEffect(() => {
+    if (!settings) return;
+    if (draftDirtyRef.current) {
+      setDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              dataRoot: settings.dataRoot,
+              portable: settings.portable,
+              cookies: settings.cookies,
+            }
+          : prev,
       );
+      return;
     }
+    const cloned = cloneSettings(settings);
+    const { next, filledAny } = fillMissingWechatTemplates(cloned.worktime.wechat_config);
+    cloned.worktime.wechat_config = next;
+    setDraft(cloned);
+    setPrefilledTplBanner(filledAny);
+    setReviewersJson(
+      JSON.stringify(settings.worktime.branch_default_reviewers ?? {}, null, 2),
+    );
+    setProjectsText((settings.worktime.branch_projects ?? []).join("\n"));
   }, [settings]);
 
   if (!draft) {
@@ -119,12 +151,14 @@ export function SettingsPage() {
   const wx = wt.wechat_config;
 
   const updateWt = <K extends keyof typeof wt>(key: K, val: (typeof wt)[K]) => {
+    markDraftDirty(true);
     setDraft((prev) =>
       prev ? { ...prev, worktime: { ...prev.worktime, [key]: val } } : prev,
     );
   };
 
   const updateWx = <K extends keyof WechatConfig>(key: K, val: WechatConfig[K]) => {
+    markDraftDirty(true);
     setDraft((prev) =>
       prev
         ? {
@@ -139,6 +173,17 @@ export function SettingsPage() {
   };
 
   const handleChooseDataRoot = async () => {
+    if (draftDirtyRef.current) {
+      const ok = await confirmDialog({
+        title: "存在未保存的设置更改",
+        description:
+          "切换数据根目录会重新加载新目录的系统配置，当前未保存的修改将会丢失，确定继续吗？",
+        confirmText: "继续切换",
+        cancelText: "取消",
+        tone: "warning",
+      });
+      if (!ok) return;
+    }
     try {
       const selected = await open({
         directory: true,
@@ -147,7 +192,16 @@ export function SettingsPage() {
       });
       if (typeof selected === "string" && selected.trim()) {
         const updated = await chooseDataRoot(selected);
-        setDraft(cloneSettings(updated));
+        const cloned = cloneSettings(updated);
+        const { next, filledAny } = fillMissingWechatTemplates(cloned.worktime.wechat_config);
+        cloned.worktime.wechat_config = next;
+        markDraftDirty(false);
+        setDraft(cloned);
+        setPrefilledTplBanner(filledAny);
+        setReviewersJson(
+          JSON.stringify(updated.worktime.branch_default_reviewers ?? {}, null, 2),
+        );
+        setProjectsText((updated.worktime.branch_projects ?? []).join("\n"));
         toast.success(`数据根目录已切换为: ${updated.dataRoot}`);
       }
     } catch (e) {
@@ -184,9 +238,12 @@ export function SettingsPage() {
       if (typeof src.role_name === "string") nextWt.role_name = src.role_name;
       if (typeof src.branch_ref === "string") nextWt.branch_ref = src.branch_ref;
 
+      let importedProjectsText: string | null = null;
       if (Array.isArray(src.branch_projects)) {
         nextWt.branch_projects = src.branch_projects.map((p) => String(p)).filter(Boolean);
+        importedProjectsText = nextWt.branch_projects.join("\n");
       }
+      let nextReviewersJson: string | null = null;
       if (
         src.branch_default_reviewers &&
         typeof src.branch_default_reviewers === "object" &&
@@ -199,7 +256,7 @@ export function SettingsPage() {
           revMap[k] = String(v ?? "");
         }
         nextWt.branch_default_reviewers = revMap;
-        setReviewersJson(JSON.stringify(revMap, null, 2));
+        nextReviewersJson = JSON.stringify(revMap, null, 2);
       }
       if (Array.isArray(src.miss_check_members)) {
         nextWt.miss_check_members = src.miss_check_members
@@ -251,6 +308,24 @@ export function SettingsPage() {
           .filter((c) => c.name.length > 0);
       }
 
+      if (draftDirtyRef.current) {
+        const ok = await confirmDialog({
+          title: "覆盖未保存的设置草稿",
+          description: "当前编辑区有尚未保存的更改，导入 config.json 将覆盖对应字段，确定继续吗？",
+          confirmText: "继续导入",
+          cancelText: "取消",
+          tone: "warning",
+        });
+        if (!ok) return;
+      }
+
+      if (importedProjectsText !== null) {
+        setProjectsText(importedProjectsText);
+      }
+      if (nextReviewersJson !== null) {
+        setReviewersJson(nextReviewersJson);
+      }
+      markDraftDirty(true);
       setDraft({
         ...draft,
         cookies: nextCookies,
@@ -263,6 +338,15 @@ export function SettingsPage() {
   };
 
   const handleResetTemplates = async () => {
+    const ok = await confirmDialog({
+      title: "恢复默认企微模板",
+      description:
+        "确定要将 4 个企业微信消息模板恢复为系统默认值吗？（重置后需点击「保存设置」生效）",
+      confirmText: "恢复默认",
+      cancelText: "取消",
+      tone: "warning",
+    });
+    if (!ok) return;
     setResettingTpl(true);
     try {
       const [rep, mr, test, miss] = await Promise.all([
@@ -271,6 +355,7 @@ export function SettingsPage() {
         wtCall<string>("__const", { name: "DEFAULT_TEMPLATE_TEST" }),
         wtCall<string>("__const", { name: "DEFAULT_TEMPLATE_MISS" }),
       ]);
+      markDraftDirty(true);
       setDraft((prev) =>
         prev
           ? {
@@ -311,10 +396,16 @@ export function SettingsPage() {
       return;
     }
 
+    const parsedProjects = projectsText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
     const toSave: Settings = {
       ...draft,
       worktime: {
         ...draft.worktime,
+        branch_projects: parsedProjects,
         branch_default_reviewers: parsedReviewers,
       },
     };
@@ -322,6 +413,16 @@ export function SettingsPage() {
     setSaving(true);
     try {
       const saved = await saveSettings(toSave);
+      markDraftDirty(false);
+      const cloned = cloneSettings(saved);
+      const { next, filledAny } = fillMissingWechatTemplates(cloned.worktime.wechat_config);
+      cloned.worktime.wechat_config = next;
+      setDraft(cloned);
+      setPrefilledTplBanner(filledAny);
+      setReviewersJson(
+        JSON.stringify(saved.worktime.branch_default_reviewers ?? {}, null, 2),
+      );
+      setProjectsText((saved.worktime.branch_projects ?? []).join("\n"));
       await api.wtRestart();
 
       if (saved.cookies.length > 0) {
@@ -347,7 +448,24 @@ export function SettingsPage() {
     }
   };
 
-  const applyPreset = (preset: WechatTemplatePreset) => {
+  const applyPreset = async (preset: WechatTemplatePreset) => {
+    const hasCustomTpl = [
+      wx.template_report,
+      wx.template_mr,
+      wx.template_test,
+      wx.template_miss,
+    ].some((t) => Boolean(t?.trim()));
+    if (hasCustomTpl) {
+      const ok = await confirmDialog({
+        title: `应用「${preset.name}」模板`,
+        description: "这将覆盖当前编辑区的 4 个企业微信消息模板内容，确定继续吗？",
+        confirmText: "应用模板",
+        cancelText: "取消",
+        tone: "warning",
+      });
+      if (!ok) return;
+    }
+    markDraftDirty(true);
     setDraft((prev) =>
       prev
         ? {
@@ -519,11 +637,24 @@ export function SettingsPage() {
                 type="number"
                 min={0}
                 max={240}
-                value={breakReminderMins}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (Number.isFinite(val)) {
-                    setBreakConfig({ breakReminderMins: val });
+                value={reminderMinsInput}
+                onChange={(e) => setReminderMinsInput(e.target.value)}
+                onBlur={() => {
+                  const trimmed = reminderMinsInput.trim();
+                  const val = trimmed === "" ? NaN : Number(trimmed);
+                  if (!Number.isFinite(val)) {
+                    setReminderMinsInput(String(breakReminderMins));
+                    return;
+                  }
+                  const clamped = Math.max(0, Math.min(240, Math.round(val)));
+                  setReminderMinsInput(String(clamped));
+                  if (clamped !== breakReminderMins) {
+                    setBreakConfig({ breakReminderMins: clamped });
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    (e.currentTarget as HTMLInputElement).blur();
                   }
                 }}
                 className="w-24 rounded-xl border border-gray-200 px-3 py-1.5 font-mono text-xs text-gray-800 focus:border-teal-500 focus:outline-none"
@@ -556,11 +687,24 @@ export function SettingsPage() {
                 type="number"
                 min={1}
                 max={30}
-                value={breakDurationMins}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (Number.isFinite(val) && val > 0) {
-                    setBreakConfig({ breakDurationMins: val });
+                value={durationMinsInput}
+                onChange={(e) => setDurationMinsInput(e.target.value)}
+                onBlur={() => {
+                  const trimmed = durationMinsInput.trim();
+                  const val = trimmed === "" ? NaN : Number(trimmed);
+                  if (!Number.isFinite(val)) {
+                    setDurationMinsInput(String(breakDurationMins));
+                    return;
+                  }
+                  const clamped = Math.max(1, Math.min(30, Math.round(val)));
+                  setDurationMinsInput(String(clamped));
+                  if (clamped !== breakDurationMins) {
+                    setBreakConfig({ breakDurationMins: clamped });
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    (e.currentTarget as HTMLInputElement).blur();
                   }
                 }}
                 className="w-24 rounded-xl border border-gray-200 px-3 py-1.5 font-mono text-xs text-gray-800 focus:border-teal-500 focus:outline-none"
@@ -747,16 +891,11 @@ export function SettingsPage() {
             </span>
             <textarea
               rows={6}
-              value={(wt.branch_projects ?? []).join("\n")}
-              onChange={(e) =>
-                updateWt(
-                  "branch_projects",
-                  e.target.value
-                    .split(/\r?\n/)
-                    .map((s) => s.trim())
-                    .filter(Boolean),
-                )
-              }
+              value={projectsText}
+              onChange={(e) => {
+                setProjectsText(e.target.value);
+                markDraftDirty(true);
+              }}
               placeholder={"GROUP!TEAM/repo-name\n"}
               className="mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 font-mono text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
             />
@@ -768,7 +907,10 @@ export function SettingsPage() {
             <textarea
               rows={6}
               value={reviewersJson}
-              onChange={(e) => setReviewersJson(e.target.value)}
+              onChange={(e) => {
+                setReviewersJson(e.target.value);
+                markDraftDirty(true);
+              }}
               className="mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 font-mono text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
             />
           </label>

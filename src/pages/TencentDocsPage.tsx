@@ -560,7 +560,9 @@ export function TencentDocsPage() {
         startDate: t.startDate,
         planTestDate: t.planTestDate,
         releaseDate: t.releaseDate,
-        branch: t.branch,
+        branch: t.branches?.length
+          ? t.branches.map((b) => b.branch).filter(Boolean).join(", ")
+          : t.branch,
         repos: t.repos,
       }));
       const res = await api.pushSmartsheetWebhook(

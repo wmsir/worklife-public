@@ -2,9 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ApiConfig,
+  AttendanceConfig,
+  AttendanceMissAlertEvent,
+  AttendancePushResult,
+  AttendanceYearSnapshot,
   BackupConfig,
   BackupProgress,
   BackupRecord,
+  BackupRestoreResult,
   BackupTask,
   CnDayInfo,
   Countdown,
@@ -19,6 +24,9 @@ import type {
   McpToolCallResult,
   MouseNudgeResult,
   NoteItem,
+  PolicyHttpRequest,
+  PolicyHttpResponse,
+  PolicyToolsConfig,
   PreviewStepItem,
   ProbeResult,
   Project,
@@ -40,6 +48,7 @@ import type {
   Todo,
   ToggleTodoResult,
   WebhookPushResult,
+  WeeklyExportConfig,
   WeeklyReportSummary,
   WhoamiResult,
 } from "./types";
@@ -394,11 +403,50 @@ export const api = {
   saveWeeklyReport: (key: string, content: string) =>
     invoke<WeeklyReportSummary>("save_weekly_report", { key, content }),
   openWeeklyReportsDir: () => invoke<void>("open_weekly_reports_dir"),
+  getWeeklyExportConfig: () => invoke<WeeklyExportConfig>("get_weekly_export_config"),
+  saveWeeklyExportConfig: (config: WeeklyExportConfig) =>
+    invoke<WeeklyExportConfig>("save_weekly_export_config", { config }),
+  exportWeeklyReportFile: (input: {
+    key: string;
+    format: "md" | "txt" | "csv";
+    content: string;
+    headers: string[];
+    rows: string[][];
+    targetPath?: string | null;
+  }) =>
+    invoke<string>("export_weekly_report_file", {
+      key: input.key,
+      format: input.format,
+      content: input.content,
+      headers: input.headers,
+      rows: input.rows,
+      targetPath: input.targetPath ?? null,
+    }),
 
   // CN Calendar Helpers
   getCalendarMonthInfo: (year: number, month: number) =>
     invoke<Record<string, CnDayInfo>>("get_calendar_month_info", { year, month }),
   getTodayCnInfo: () => invoke<CnDayInfo>("get_today_cn_info"),
+
+  // Policy / Guarantee Tools (Direct Rust HTTP + PDF Preview)
+  getPolicyToolsConfig: () => invoke<PolicyToolsConfig>("get_policy_tools_config"),
+  savePolicyToolsConfig: (config: PolicyToolsConfig) =>
+    invoke<PolicyToolsConfig>("save_policy_tools_config", { config }),
+  policyHttpRequest: (request: PolicyHttpRequest) =>
+    invoke<PolicyHttpResponse>("policy_http_request", { request }),
+  savePolicyPdfFile: (input: {
+    filename: string;
+    pdfBase64: string;
+    targetPath?: string | null;
+  }) =>
+    invoke<string>("save_policy_pdf_file", {
+      filename: input.filename,
+      pdfBase64: input.pdfBase64,
+      targetPath: input.targetPath ?? null,
+    }),
+  openPolicyPdfFile: (filename: string, pdfBase64: string) =>
+    invoke<string>("open_policy_pdf_file", { filename, pdfBase64 }),
+  openPolicyPdfDir: () => invoke<void>("open_policy_pdf_dir"),
 
   // Tencent Docs (Official MCP + Smartsheet Webhook)
   getTencentDocsConfig: () => invoke<TencentDocsConfig>("get_tencent_docs_config"),
@@ -449,6 +497,34 @@ export const api = {
       rows,
       sourceLabel: sourceLabel ?? null,
     }),
+
+  // Backup ZIP Restore
+  restoreBackupZip: (zipPath: string, targetDir?: string | null) =>
+    invoke<BackupRestoreResult>("restore_backup_zip", {
+      zipPath,
+      targetDir: targetDir ?? null,
+    }),
+
+  // Attendance Query & Missed Clock Reminder
+  getAttendanceConfig: () => invoke<AttendanceConfig>("get_attendance_config"),
+  saveAttendanceConfig: (config: AttendanceConfig) =>
+    invoke<AttendanceConfig>("save_attendance_config", { config }),
+  queryAttendance: (year?: number | null, jobNumber?: number | null) =>
+    invoke<AttendanceYearSnapshot>("query_attendance", {
+      year: year ?? null,
+      jobNumber: jobNumber ?? null,
+    }),
+  openAttendanceLoginWindow: (force = false) =>
+    invoke<LoginWindowResult>("open_attendance_login_window", { force }),
+  closeAttendanceLoginWindow: () => invoke<void>("close_attendance_login_window"),
+  captureAttendanceLoginToken: () =>
+    invoke<AttendanceConfig>("capture_attendance_login_token"),
+  logoutAttendance: () => invoke<AttendanceConfig>("logout_attendance"),
+  sendAttendanceReminder: (customContent?: string | null) =>
+    invoke<AttendancePushResult>("send_attendance_reminder", {
+      customContent: customContent ?? null,
+    }),
+
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   keepAliveMouseNudge: (force = true) =>
     invoke<MouseNudgeResult>("keep_alive_mouse_nudge", { force }),
@@ -504,6 +580,46 @@ export function onLoginWindowClosed(cb: () => void): Promise<UnlistenFn> {
 
 export function onLoginSucceeded(cb: (info: WhoamiResult) => void): Promise<UnlistenFn> {
   return listen<WhoamiResult>("login-succeeded", (ev) => {
+    if (ev.payload) cb(ev.payload);
+  });
+}
+
+export function onAttendanceUpdated(
+  cb: (snap: AttendanceYearSnapshot) => void,
+): Promise<UnlistenFn> {
+  return listen<AttendanceYearSnapshot>("attendance-updated", (ev) => {
+    if (ev.payload) cb(ev.payload);
+  });
+}
+
+export function onAttendanceTokenExpired(
+  cb: (ev: { message: string }) => void,
+): Promise<UnlistenFn> {
+  return listen<{ message: string }>("attendance-token-expired", (ev) => {
+    if (ev.payload) cb(ev.payload);
+  });
+}
+
+export function onAttendanceMissAlert(
+  cb: (ev: AttendanceMissAlertEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<AttendanceMissAlertEvent>("attendance-miss-alert", (ev) => {
+    if (ev.payload) cb(ev.payload);
+  });
+}
+
+export function onAttendanceLoginClosed(
+  cb: (ev: { closed: boolean }) => void,
+): Promise<UnlistenFn> {
+  return listen<{ closed: boolean }>("attendance-login-closed", (ev) => {
+    if (ev.payload) cb(ev.payload);
+  });
+}
+
+export function onAttendanceLoginSucceeded(
+  cb: (cfg: AttendanceConfig) => void,
+): Promise<UnlistenFn> {
+  return listen<AttendanceConfig>("attendance-login-succeeded", (ev) => {
     if (ev.payload) cb(ev.payload);
   });
 }

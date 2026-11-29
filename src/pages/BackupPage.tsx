@@ -16,6 +16,7 @@ import {
   Play,
   PlugZap,
   Plus,
+  RotateCcw,
   Trash2,
   X,
   XCircle,
@@ -52,6 +53,8 @@ function phaseLabel(phase: string): string {
       return "WebDAV 上传中";
     case "pruning":
       return "清理过期旧版本";
+    case "restore":
+      return "从 ZIP 快照恢复";
     default:
       return phase;
   }
@@ -596,6 +599,7 @@ export function BackupPage() {
   const {
     settings,
     backupConfig,
+    bootstrap,
     upsertBackupTask,
     deleteBackupTask,
     clearBackupHistory,
@@ -604,6 +608,7 @@ export function BackupPage() {
     useShallow((s) => ({
       settings: s.settings,
       backupConfig: s.backupConfig,
+      bootstrap: s.bootstrap,
       upsertBackupTask: s.upsertBackupTask,
       deleteBackupTask: s.deleteBackupTask,
       clearBackupHistory: s.clearBackupHistory,
@@ -616,6 +621,7 @@ export function BackupPage() {
   const [editingTask, setEditingTask] = useState<BackupTask | null>(null);
   const [runningIds, setRunningIds] = useState<Record<string, boolean>>({});
   const [runningAll, setRunningAll] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [progress, setProgress] = useState<BackupProgress | null>(null);
 
   const cfg = backupConfig ?? { tasks: [], history: [] };
@@ -654,6 +660,36 @@ export function BackupPage() {
       toast.error(`执行备份失败: ${err}`);
     } finally {
       setRunningIds((prev) => ({ ...prev, [task.id]: false }));
+      setProgress(null);
+    }
+  };
+
+  const handleRestoreZip = async () => {
+    try {
+      const picked = await openDialog({
+        title: "选择要恢复的 LifeWork ZIP 备份文件",
+        multiple: false,
+        filters: [{ name: "ZIP 备份包", extensions: ["zip"] }],
+      });
+      const zipPath = typeof picked === "string" ? picked : null;
+      if (!zipPath) return;
+
+      const ok = await confirmDialog({
+        title: "确认从 ZIP 快照恢复工作区数据？",
+        description: `将从 ${zipPath} 解压恢复到数据目录 ${dataRootResolved || "当前工作区"}。恢复前系统会自动对现有 .lifework 元数据生成安全备份 ZIP，确认继续？`,
+        confirmText: "开始恢复",
+        tone: "warning",
+      });
+      if (!ok) return;
+
+      setRestoring(true);
+      const res = await api.restoreBackupZip(zipPath);
+      await bootstrap();
+      toast.success(res.message, { duration: 7000 });
+    } catch (err) {
+      toast.error(`ZIP 恢复失败: ${String(err)}`);
+    } finally {
+      setRestoring(false);
       setProgress(null);
     }
   };
@@ -764,6 +800,20 @@ export function BackupPage() {
             ) : (
               <ChevronDown className="h-3.5 w-3.5" />
             )}
+          </button>
+          <button
+            type="button"
+            disabled={restoring || runningAll}
+            onClick={() => void handleRestoreZip()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+            title="从已有 ZIP 压缩快照安全恢复本地数据"
+          >
+            {restoring ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RotateCcw className="h-3.5 w-3.5" />
+            )}
+            <span>{restoring ? "恢复中..." : "从 ZIP 备份恢复"}</span>
           </button>
           <button
             type="button"

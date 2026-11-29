@@ -26,6 +26,8 @@ import type {
   WhoamiResult,
 } from "../lib/types";
 
+const taskUpdateSeq = new Map<string, number>();
+
 interface AppState {
   initialized: boolean;
   loading: boolean;
@@ -316,22 +318,61 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   toggleTodo: async (id) => {
-    const res = await api.toggleTodo(id);
-    set((s) => {
-      const mapped = s.todos.map((t) => (t.id === res.todo.id ? res.todo : t));
-      const todos = res.spawned ? [...mapped, res.spawned] : mapped;
-      return { todos, lastUpdated: nowTimeStr() };
-    });
-    return res;
+    const prevTodo = get().todos.find((t) => t.id === id);
+    if (prevTodo) {
+      set((s) => ({
+        todos: s.todos.map((t) => (t.id === id ? { ...t, done: !t.done } : t)),
+      }));
+    }
+    try {
+      const res = await api.toggleTodo(id);
+      set((s) => {
+        const mapped = s.todos.map((t) => (t.id === res.todo.id ? res.todo : t));
+        const todos = res.spawned ? [...mapped, res.spawned] : mapped;
+        return { todos, lastUpdated: nowTimeStr() };
+      });
+      return res;
+    } catch (err) {
+      if (prevTodo) {
+        set((s) => ({
+          todos: s.todos.map((t) => (t.id === id ? prevTodo : t)),
+        }));
+      }
+      throw err;
+    }
   },
 
   toggleSubtask: async (todoId, subtaskId) => {
-    const updated = await api.toggleSubtask(todoId, subtaskId);
-    set((s) => ({
-      todos: s.todos.map((t) => (t.id === updated.id ? updated : t)),
-      lastUpdated: nowTimeStr(),
-    }));
-    return updated;
+    const prevTodo = get().todos.find((t) => t.id === todoId);
+    if (prevTodo) {
+      set((s) => ({
+        todos: s.todos.map((t) =>
+          t.id === todoId
+            ? {
+                ...t,
+                subtasks: (t.subtasks ?? []).map((st) =>
+                  st.id === subtaskId ? { ...st, done: !st.done } : st,
+                ),
+              }
+            : t,
+        ),
+      }));
+    }
+    try {
+      const updated = await api.toggleSubtask(todoId, subtaskId);
+      set((s) => ({
+        todos: s.todos.map((t) => (t.id === updated.id ? updated : t)),
+        lastUpdated: nowTimeStr(),
+      }));
+      return updated;
+    } catch (err) {
+      if (prevTodo) {
+        set((s) => ({
+          todos: s.todos.map((t) => (t.id === todoId ? prevTodo : t)),
+        }));
+      }
+      throw err;
+    }
   },
 
   incrementTodoPomodoro: async (todoId) => {
@@ -355,14 +396,19 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   clearDoneTodos: async (projectId) => {
     const removed = await api.clearDoneTodos(projectId);
-    set((s) => ({
-      todos: s.todos.filter((t) => {
-        if (!t.done) return true;
-        if (projectId) return t.projectId !== projectId;
-        return false;
-      }),
-      lastUpdated: nowTimeStr(),
-    }));
+    set((s) => {
+      const scopeIds = projectId
+        ? new Set(getProjectDescendantIds(s.projects, projectId))
+        : null;
+      return {
+        todos: s.todos.filter((t) => {
+          if (!t.done) return true;
+          if (scopeIds) return !scopeIds.has(t.projectId);
+          return false;
+        }),
+        lastUpdated: nowTimeStr(),
+      };
+    });
     return removed;
   },
 
@@ -418,12 +464,33 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   taskUpdate: async (code, patch) => {
-    const updated = await api.taskUpdate(code, patch);
-    set((s) => ({
-      tasks: s.tasks.map((t) => (t.code === updated.code ? updated : t)),
-      lastUpdated: nowTimeStr(),
-    }));
-    return updated;
+    const prevTask = get().tasks.find((t) => t.code === code);
+    const seq = (taskUpdateSeq.get(code) ?? 0) + 1;
+    taskUpdateSeq.set(code, seq);
+
+    if (prevTask) {
+      set((s) => ({
+        tasks: s.tasks.map((t) => (t.code === code ? { ...t, ...patch } : t)),
+      }));
+    }
+
+    try {
+      const updated = await api.taskUpdate(code, patch);
+      if (taskUpdateSeq.get(code) === seq) {
+        set((s) => ({
+          tasks: s.tasks.map((t) => (t.code === updated.code ? updated : t)),
+          lastUpdated: nowTimeStr(),
+        }));
+      }
+      return updated;
+    } catch (err) {
+      if (prevTask && taskUpdateSeq.get(code) === seq) {
+        set((s) => ({
+          tasks: s.tasks.map((t) => (t.code === code ? prevTask : t)),
+        }));
+      }
+      throw err;
+    }
   },
 
   tasksConfirmReleased: async (codes) => {
@@ -468,12 +535,31 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   toggleHabitCheckin: async (id, date) => {
-    const updated = await api.toggleHabitCheckin(id, date);
-    set((s) => ({
-      habits: s.habits.map((h) => (h.id === updated.id ? updated : h)),
-      lastUpdated: nowTimeStr(),
-    }));
-    return updated;
+    const prevHabit = get().habits.find((h) => h.id === id);
+    if (prevHabit) {
+      const hasDate = prevHabit.checkins.includes(date);
+      const nextCheckins = hasDate
+        ? prevHabit.checkins.filter((d) => d !== date)
+        : [...prevHabit.checkins, date];
+      set((s) => ({
+        habits: s.habits.map((h) => (h.id === id ? { ...h, checkins: nextCheckins } : h)),
+      }));
+    }
+    try {
+      const updated = await api.toggleHabitCheckin(id, date);
+      set((s) => ({
+        habits: s.habits.map((h) => (h.id === updated.id ? updated : h)),
+        lastUpdated: nowTimeStr(),
+      }));
+      return updated;
+    } catch (err) {
+      if (prevHabit) {
+        set((s) => ({
+          habits: s.habits.map((h) => (h.id === id ? prevHabit : h)),
+        }));
+      }
+      throw err;
+    }
   },
 
   upsertCountdown: async (item) => {

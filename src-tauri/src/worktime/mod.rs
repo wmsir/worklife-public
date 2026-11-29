@@ -224,6 +224,7 @@ pub async fn dispatch(
             let reviewer_name = param_str(&params, "current_user_name")
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(rules.default_reviewer_name.as_str());
+            let notify_reviewers = params.get("notify_reviewers").and_then(|v| v.as_bool());
             let res = git_mr::execute_submit_mr(
                 engine,
                 app,
@@ -235,6 +236,7 @@ pub async fn dispatch(
                 auto_approve,
                 reviewer_id,
                 reviewer_name,
+                notify_reviewers,
             )
             .await?;
             Ok(Value::Array(res))
@@ -1476,5 +1478,13 @@ mod tests {
             st.mr_cache.get(&last_mr_key),
             Some(&json!({ "idx": client::MAX_MR_CACHE + 14 }))
         );
+    }
+
+    #[test]
+    fn test_calendar_2027_holidays_and_in_lieu_workdays() {
+        let hol = chrono::NaiveDate::from_ymd_opt(2027, 2, 5).unwrap();
+        assert!(!calendar::is_cn_workday(hol));
+        let in_lieu = chrono::NaiveDate::from_ymd_opt(2027, 2, 14).unwrap();
+        assert!(calendar::is_cn_workday(in_lieu));
     }
 }

@@ -1,8 +1,10 @@
+mod attendance;
 mod backup;
 mod break_lock;
 mod keep_alive;
 mod life;
 mod login;
+mod policy_tools;
 mod project_fs;
 mod settings;
 mod sidecar;
@@ -221,6 +223,16 @@ pub fn run() {
                 }
             });
 
+            // 后台考勤 X-token 心跳保活（默认每 300 秒）与自动漏打卡提醒
+            let att_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                loop {
+                    attendance::tick_attendance_background(att_handle.clone()).await;
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -276,6 +288,7 @@ pub fn run() {
             backup::clear_backup_history,
             backup::test_webdav_connection,
             backup::run_backup_task,
+            backup::restore_backup_zip,
             backup::open_local_path,
             vault::list_notes,
             vault::upsert_note,
@@ -293,6 +306,9 @@ pub fn run() {
             vault::read_weekly_report,
             vault::save_weekly_report,
             vault::open_weekly_reports_dir,
+            vault::get_weekly_export_config,
+            vault::save_weekly_export_config,
+            vault::export_weekly_report_file,
             vault::get_calendar_month_info,
             vault::get_today_cn_info,
             sidecar::wt_call,
@@ -334,6 +350,20 @@ pub fn run() {
             break_lock::enter_break_lock_window,
             break_lock::exit_break_lock_window,
             break_lock::lock_windows_workstation,
+            attendance::get_attendance_config,
+            attendance::save_attendance_config,
+            attendance::query_attendance,
+            attendance::open_attendance_login_window,
+            attendance::close_attendance_login_window,
+            attendance::capture_attendance_login_token,
+            attendance::logout_attendance,
+            attendance::send_attendance_reminder,
+            policy_tools::get_policy_tools_config,
+            policy_tools::save_policy_tools_config,
+            policy_tools::policy_http_request,
+            policy_tools::save_policy_pdf_file,
+            policy_tools::open_policy_pdf_file,
+            policy_tools::open_policy_pdf_dir,
         ])
         .run(tauri::generate_context!())
         .expect("error while building LifeWork application");

@@ -1,5 +1,6 @@
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, Timelike};
 use crc32fast::Hasher as CrcHasher;
+use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,7 @@ use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_opener::OpenerExt;
@@ -27,6 +28,28 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static AUTO_BACKUP_BUSY: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(false));
+static RUNNING_BACKUP_TASKS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct TaskRunGuard(String);
+impl Drop for TaskRunGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = RUNNING_BACKUP_TASKS.lock() {
+            set.remove(&self.0);
+        }
+    }
+}
+
+fn try_acquire_task_guard(task_id: &str) -> Result<TaskRunGuard, String> {
+    let mut set = RUNNING_BACKUP_TASKS
+        .lock()
+        .map_err(|_| "备份任务状态锁异常".to_string())?;
+    if set.contains(task_id) {
+        return Err("该备份任务正在执行中，请等待当前运行结束".to_string());
+    }
+    set.insert(task_id.to_string());
+    Ok(TaskRunGuard(task_id.to_string()))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -370,7 +393,11 @@ where
         }
     }
 
-    let tmp_zip = PathBuf::from(format!("{}.tmp", zip_path.to_string_lossy()));
+    let tmp_zip = PathBuf::from(format!(
+        "{}.tmp-{}",
+        zip_path.to_string_lossy(),
+        Uuid::new_v4()
+    ));
     let write_res = (|| -> Result<(usize, usize, u64), String> {
         let out_file = File::create(&tmp_zip)
             .map_err(|e| format!("创建临时压缩包失败 {}: {e}", tmp_zip.display()))?;
@@ -515,14 +542,31 @@ where
 
     match write_res {
         Ok(stats) => {
-            if zip_path.exists() {
-                let _ = fs::remove_file(zip_path);
+            let bak_zip = if zip_path.exists() {
+                let b = PathBuf::from(format!("{}.bak-{}", zip_path.to_string_lossy(), Uuid::new_v4()));
+                if fs::rename(zip_path, &b).is_ok() {
+                    Some(b)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            match fs::rename(&tmp_zip, zip_path) {
+                Ok(()) => {
+                    if let Some(b) = bak_zip {
+                        let _ = fs::remove_file(b);
+                    }
+                    Ok(stats)
+                }
+                Err(e) => {
+                    if let Some(b) = bak_zip {
+                        let _ = fs::rename(b, zip_path);
+                    }
+                    let _ = fs::remove_file(&tmp_zip);
+                    Err(format!("保存 ZIP 快照失败 {}: {e}", zip_path.display()))
+                }
             }
-            fs::rename(&tmp_zip, zip_path).map_err(|e| {
-                let _ = fs::remove_file(&tmp_zip);
-                format!("保存 ZIP 快照失败 {}: {e}", zip_path.display())
-            })?;
-            Ok(stats)
         }
         Err(e) => {
             let _ = fs::remove_file(&tmp_zip);
@@ -812,9 +856,12 @@ fn run_curl(
         None => ("", trimmed.trim()),
     };
     let status_code = code_str.parse::<u16>().unwrap_or(0);
-    if !output.status.success() && status_code == 0 {
+    if !output.status.success() {
         return Err(if stderr_raw.is_empty() {
-            "WebDAV 网络连接失败".to_string()
+            format!(
+                "WebDAV 请求未完整结束 (curl exit={:?}, HTTP {status_code})",
+                output.status.code()
+            )
         } else {
             stderr_raw
         });
@@ -1424,6 +1471,7 @@ pub async fn test_webdav_connection(
 }
 
 async fn run_single_backup_inner(app: AppHandle, id: String) -> Result<BackupRecord, String> {
+    let _task_guard = try_acquire_task_guard(&id)?;
     let root = data_root_dir(&app)?;
     let cfg = load_backup_config_from_root(&root)?;
     let task = cfg
@@ -1469,6 +1517,318 @@ async fn run_single_backup_inner(app: AppHandle, id: String) -> Result<BackupRec
 #[tauri::command]
 pub async fn run_backup_task(app: AppHandle, id: String) -> Result<BackupRecord, String> {
     run_single_backup_inner(app, id).await
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupRestoreResult {
+    pub files_restored: usize,
+    pub total_bytes: u64,
+    pub target_dir: String,
+    pub safety_backup_path: Option<String>,
+    pub message: String,
+}
+
+fn read_u16_le(buf: &[u8], offset: usize) -> Result<u16, String> {
+    let slice = buf
+        .get(offset..offset + 2)
+        .ok_or_else(|| "ZIP 头字段越界".to_string())?;
+    Ok(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+fn read_u32_le(buf: &[u8], offset: usize) -> Result<u32, String> {
+    let slice = buf
+        .get(offset..offset + 4)
+        .ok_or_else(|| "ZIP 头字段越界".to_string())?;
+    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn sanitize_zip_rel_path(raw: &str) -> Result<Option<PathBuf>, String> {
+    if raw.contains('\0') {
+        return Err(format!("ZIP 条目包含非法空字节: {raw}"));
+    }
+    if raw.ends_with('/') || raw.ends_with('\\') {
+        return Ok(None);
+    }
+    let normalized = raw.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return Err(format!("ZIP 条目包含绝对路径: {raw}"));
+    }
+    let mut rel = PathBuf::new();
+    for seg in normalized.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') {
+            return Err(format!("ZIP 条目包含不安全的路径穿越片段: {raw}"));
+        }
+        rel.push(seg);
+    }
+    if rel.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(rel))
+}
+
+pub fn restore_backup_zip_in_root<F>(
+    data_root: &Path,
+    zip_path: &Path,
+    target_dir: Option<&Path>,
+    mut on_progress: F,
+) -> Result<BackupRestoreResult, String>
+where
+    F: FnMut(usize, usize, &str),
+{
+    if !zip_path.is_file() {
+        return Err(format!("备份压缩包不存在: {}", zip_path.display()));
+    }
+    let dest_root = target_dir.unwrap_or(data_root);
+    let mut file = File::open(zip_path).map_err(|e| format!("打开 ZIP 文件失败: {e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("读取 ZIP 大小失败: {e}"))?
+        .len();
+    if file_len < 22 {
+        return Err("无效的 ZIP 文件（文件过小）".to_string());
+    }
+
+    let tail_start = file_len.saturating_sub(65557);
+    file.seek(SeekFrom::Start(tail_start))
+        .map_err(|e| format!("定位 ZIP 尾部失败: {e}"))?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail)
+        .map_err(|e| format!("读取 ZIP 尾部失败: {e}"))?;
+
+    let mut eocd_pos: Option<usize> = None;
+    if tail.len() >= 22 {
+        for i in (0..=tail.len() - 22).rev() {
+            if tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
+                let cmt_len = u16::from_le_bytes([tail[i + 20], tail[i + 21]]) as usize;
+                if i + 22 + cmt_len == tail.len() {
+                    eocd_pos = Some(i);
+                    break;
+                }
+            }
+        }
+    }
+    let eocd_idx = eocd_pos.ok_or_else(|| "未找到 ZIP 结束标志 (EOCD)，文件可能已损坏".to_string())?;
+    let entry_count = read_u16_le(&tail, eocd_idx + 10)? as usize;
+    let cd_size = read_u32_le(&tail, eocd_idx + 12)? as usize;
+    let cd_offset = read_u32_le(&tail, eocd_idx + 16)? as u64;
+
+    if cd_offset + cd_size as u64 > file_len {
+        return Err("ZIP 中央目录偏移越界".to_string());
+    }
+
+    file.seek(SeekFrom::Start(cd_offset))
+        .map_err(|e| format!("定位 ZIP 中央目录失败: {e}"))?;
+    let mut cd_buf = vec![0u8; cd_size];
+    file.read_exact(&mut cd_buf)
+        .map_err(|e| format!("读取 ZIP 中央目录失败: {e}"))?;
+
+    struct ParsedZipEntry {
+        rel_path: PathBuf,
+        rel_label: String,
+        method: u16,
+        crc32: u32,
+        comp_size: u64,
+        uncomp_size: u64,
+        lfh_offset: u64,
+    }
+
+    let mut parsed_entries = Vec::with_capacity(entry_count);
+    let mut pos = 0usize;
+    for _ in 0..entry_count {
+        if pos + 46 > cd_buf.len() || read_u32_le(&cd_buf, pos)? != 0x0201_4b50 {
+            return Err("ZIP 中央目录记录头损坏".to_string());
+        }
+        let method = read_u16_le(&cd_buf, pos + 10)?;
+        let crc32 = read_u32_le(&cd_buf, pos + 16)?;
+        let comp_size = read_u32_le(&cd_buf, pos + 20)? as u64;
+        let uncomp_size = read_u32_le(&cd_buf, pos + 24)? as u64;
+        let name_len = read_u16_le(&cd_buf, pos + 28)? as usize;
+        let extra_len = read_u16_le(&cd_buf, pos + 30)? as usize;
+        let cmt_len = read_u16_le(&cd_buf, pos + 32)? as usize;
+        let lfh_offset = read_u32_le(&cd_buf, pos + 42)? as u64;
+        let name_start = pos + 46;
+        let name_end = name_start + name_len;
+        if name_end + extra_len + cmt_len > cd_buf.len() {
+            return Err("ZIP 中央目录文件名越界".to_string());
+        }
+        let raw_name = String::from_utf8_lossy(&cd_buf[name_start..name_end]).to_string();
+        pos = name_end + extra_len + cmt_len;
+
+        if let Some(rel_path) = sanitize_zip_rel_path(&raw_name)? {
+            if method != 0 && method != 8 {
+                return Err(format!("不支持的 ZIP 压缩方式 ({method}): {raw_name}"));
+            }
+            parsed_entries.push(ParsedZipEntry {
+                rel_path,
+                rel_label: raw_name,
+                method,
+                crc32,
+                comp_size,
+                uncomp_size,
+                lfh_offset,
+            });
+        }
+    }
+
+    // Create automatic pre-restore safety snapshot of .lifework metadata before overwriting
+    let safety_backup_path = if dest_root.join(".lifework").is_dir() {
+        let stamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
+        let uid = &Uuid::new_v4().to_string()[..8];
+        let safety_zip = std::env::temp_dir().join(format!("LifeWork_pre_restore_{stamp}_{uid}.zip"));
+        match create_zip_from_dir(&dest_root.join(".lifework"), &safety_zip, &[], |_, _, _| {}) {
+            Ok(_) => Some(safety_zip.to_string_lossy().to_string()),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
+    fs::create_dir_all(dest_root).map_err(|e| format!("创建恢复目标目录失败: {e}"))?;
+
+    let total = parsed_entries.len();
+    let mut restored_count = 0usize;
+    let mut restored_bytes = 0u64;
+
+    for (idx, item) in parsed_entries.iter().enumerate() {
+        on_progress(idx + 1, total, &item.rel_label);
+        file.seek(SeekFrom::Start(item.lfh_offset))
+            .map_err(|e| format!("定位 ZIP 文件条目失败 {}: {e}", item.rel_label))?;
+        let mut lfh = [0u8; 30];
+        file.read_exact(&mut lfh)
+            .map_err(|e| format!("读取 ZIP 本地头失败 {}: {e}", item.rel_label))?;
+        if read_u32_le(&lfh, 0)? != 0x0403_4b50 {
+            return Err(format!("ZIP 本地文件头标志无效: {}", item.rel_label));
+        }
+        let lfh_name_len = read_u16_le(&lfh, 26)? as u64;
+        let lfh_extra_len = read_u16_le(&lfh, 28)? as u64;
+        let data_offset = item.lfh_offset + 30 + lfh_name_len + lfh_extra_len;
+        file.seek(SeekFrom::Start(data_offset))
+            .map_err(|e| format!("定位压缩数据失败 {}: {e}", item.rel_label))?;
+
+        let target_path = dest_root.join(&item.rel_path);
+        if let Some(parent) = target_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建子目录失败 {}: {e}", parent.display()))?;
+        }
+        let tmp_path = PathBuf::from(format!(
+            "{}.restore-tmp-{}",
+            target_path.to_string_lossy(),
+            Uuid::new_v4()
+        ));
+
+        let mut reader = (&mut file).take(item.comp_size);
+        let mut hasher = CrcHasher::new();
+        let mut written = 0u64;
+        let mut buf = [0u8; 65536];
+
+        let unpack_res = (|| -> Result<(), String> {
+            let out_file = File::create(&tmp_path)
+                .map_err(|e| format!("创建临时恢复文件失败 {}: {e}", tmp_path.display()))?;
+            let mut writer = BufWriter::new(out_file);
+            if item.method == 0 {
+                loop {
+                    let n = reader
+                        .read(&mut buf)
+                        .map_err(|e| format!("读取 ZIP 数据失败 {}: {e}", item.rel_label))?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                    writer
+                        .write_all(&buf[..n])
+                        .map_err(|e| format!("写入文件失败 {}: {e}", item.rel_label))?;
+                    written = written.saturating_add(n as u64);
+                }
+            } else {
+                let mut dec = DeflateDecoder::new(&mut reader);
+                loop {
+                    let n = dec
+                        .read(&mut buf)
+                        .map_err(|e| format!("解压 ZIP 数据失败 {}: {e}", item.rel_label))?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                    writer
+                        .write_all(&buf[..n])
+                        .map_err(|e| format!("写入文件失败 {}: {e}", item.rel_label))?;
+                    written = written.saturating_add(n as u64);
+                }
+            }
+            writer
+                .flush()
+                .map_err(|e| format!("刷新文件失败 {}: {e}", item.rel_label))?;
+            Ok(())
+        })();
+
+        if let Err(e) = unpack_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+
+        let actual_crc = hasher.finalize();
+        if actual_crc != item.crc32 || written != item.uncomp_size {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "ZIP 文件校验失败 {}: CRC/大小不匹配",
+                item.rel_label
+            ));
+        }
+
+        fs::rename(&tmp_path, &target_path).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            format!("替换目标文件失败 {}: {e}", target_path.display())
+        })?;
+        restored_count += 1;
+        restored_bytes = restored_bytes.saturating_add(written);
+    }
+
+    let msg = format!(
+        "已从 {} 成功恢复 {} 个文件（{}）",
+        zip_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("快照"),
+        restored_count,
+        format_bytes(restored_bytes)
+    );
+    Ok(BackupRestoreResult {
+        files_restored: restored_count,
+        total_bytes: restored_bytes,
+        target_dir: dest_root.to_string_lossy().to_string(),
+        safety_backup_path,
+        message: msg,
+    })
+}
+
+#[tauri::command]
+pub async fn restore_backup_zip(
+    app: AppHandle,
+    zip_path: String,
+    target_dir: Option<String>,
+) -> Result<BackupRestoreResult, String> {
+    let root = data_root_dir(&app)?;
+    let zp = PathBuf::from(zip_path.trim());
+    let td = target_dir
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let app_clone = app.clone();
+    emit_app_log(&app, format!("📦 [快照恢复] 开始从 {} 恢复数据...", zp.display()));
+
+    let res = tokio::task::spawn_blocking(move || {
+        restore_backup_zip_in_root(&root, &zp, td.as_deref(), |cur, tot, f| {
+            emit_progress(&app_clone, "restore", "正在恢复快照", cur, tot, f);
+        })
+    })
+    .await
+    .map_err(|e| format!("恢复线程异常: {e}"))??;
+
+    emit_app_log(&app, format!("✅ [快照恢复] {}", res.message));
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1702,5 +2062,106 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .starts_with("Basic bWVuZzpzZWNyZXQ="));
+    }
+
+    #[test]
+    fn test_zip_backup_and_restore_roundtrip_with_zip_slip_guard() {
+        let tmp = tempdir().unwrap();
+        let data_root = tmp.path().join("data_root");
+        let existing_dir = data_root.join("notes");
+        fs::create_dir_all(&existing_dir).unwrap();
+        fs::write(existing_dir.join("old.md"), "old content").unwrap();
+        fs::create_dir_all(data_root.join(".lifework")).unwrap();
+        fs::write(data_root.join(".lifework/todos.json"), "[]").unwrap();
+
+        let backup_src = tmp.path().join("src_to_zip");
+        fs::create_dir_all(backup_src.join("notes")).unwrap();
+        fs::write(backup_src.join("notes/restored.md"), "restored hello 中文").unwrap();
+
+        let zip_path = tmp.path().join("backup.zip");
+        let (cnt, _, _) =
+            create_zip_from_dir(&backup_src, &zip_path, &default_excludes(), |_, _, _| {}).unwrap();
+        assert_eq!(cnt, 1);
+
+        let restore_target = tmp.path().join("restore_target");
+        fs::create_dir_all(restore_target.join("notes")).unwrap();
+        fs::write(restore_target.join("notes/pre.txt"), "pre").unwrap();
+
+        let res = restore_backup_zip_in_root(
+            &data_root,
+            &zip_path,
+            Some(&restore_target),
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(res.files_restored, 1);
+        assert_eq!(
+            fs::read_to_string(restore_target.join("notes/restored.md")).unwrap(),
+            "restored hello 中文"
+        );
+        // Safety backup is created when restoring into data_root
+        let res_root = restore_backup_zip_in_root(&data_root, &zip_path, None, |_, _, _| {}).unwrap();
+        assert!(res_root.safety_backup_path.is_some());
+        let safety_zip = PathBuf::from(res_root.safety_backup_path.unwrap());
+        assert!(safety_zip.is_file());
+        let _ = fs::remove_file(&safety_zip);
+
+        // Craft a minimal stored ZIP containing "../../evil.txt" to verify Zip-Slip guard
+        let evil_zip = tmp.path().join("evil.zip");
+        let name = b"../../evil.txt";
+        let payload = b"boom";
+        let mut h = CrcHasher::new();
+        h.update(payload);
+        let crc = h.finalize();
+        let mut buf: Vec<u8> = Vec::new();
+        // Local file header
+        buf.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&0x0800u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(name);
+        buf.extend_from_slice(payload);
+        let cd_offset = buf.len() as u32;
+        // Central directory header
+        buf.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&0x0800u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(name);
+        let cd_size = buf.len() as u32 - cd_offset;
+        // EOCD
+        buf.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&cd_size.to_le_bytes());
+        buf.extend_from_slice(&cd_offset.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        fs::write(&evil_zip, &buf).unwrap();
+
+        let slip_res = restore_backup_zip_in_root(&data_root, &evil_zip, Some(&restore_target), |_, _, _| {});
+        assert!(slip_res.is_err());
+        assert!(!tmp.path().join("evil.txt").exists());
     }
 }

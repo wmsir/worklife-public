@@ -1,13 +1,21 @@
 import { Suspense, lazy, useEffect, useRef } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
+import { toast } from "sonner";
 import { ConfirmDialogHost } from "./components/ConfirmDialog";
 import { BreakLockOverlay } from "./components/BreakLockOverlay";
 import { Layout } from "./components/Layout";
-import { api, onBackupDone, onLog } from "./lib/api";
+import {
+  api,
+  onAttendanceMissAlert,
+  onAttendanceTokenExpired,
+  onAttendanceUpdated,
+  onBackupDone,
+  onLog,
+} from "./lib/api";
 import { TodayPage } from "./pages/TodayPage";
 import { useAppStore } from "./store/appStore";
-import { useLogStore } from "./store/runtimeStore";
+import { useAttendanceStore, useLogStore } from "./store/runtimeStore";
 
 const ApiConfigPage = lazy(() =>
   import("./pages/ApiConfigPage").then((m) => ({ default: m.ApiConfigPage })),
@@ -54,6 +62,9 @@ const ToolboxPage = lazy(() =>
 const WorkBranchPage = lazy(() =>
   import("./pages/WorkBranchPage").then((m) => ({ default: m.WorkBranchPage })),
 );
+const WorkAttendancePage = lazy(() =>
+  import("./pages/WorkAttendancePage").then((m) => ({ default: m.WorkAttendancePage })),
+);
 const WorkFlowPage = lazy(() =>
   import("./pages/WorkFlowPage").then((m) => ({ default: m.WorkFlowPage })),
 );
@@ -68,6 +79,16 @@ const WorkMrPage = lazy(() =>
 );
 const WorkOverviewPage = lazy(() =>
   import("./pages/WorkOverviewPage").then((m) => ({ default: m.WorkOverviewPage })),
+);
+const WorkPolicyPipelinePage = lazy(() =>
+  import("./pages/WorkPolicyPipelinePage").then((m) => ({
+    default: m.WorkPolicyPipelinePage,
+  })),
+);
+const WorkPolicyPreviewPage = lazy(() =>
+  import("./pages/WorkPolicyPreviewPage").then((m) => ({
+    default: m.WorkPolicyPreviewPage,
+  })),
 );
 const WorkReportPage = lazy(() =>
   import("./pages/WorkReportPage").then((m) => ({ default: m.WorkReportPage })),
@@ -153,8 +174,64 @@ export default function App() {
   }, [refreshBackupConfig]);
 
   useEffect(() => {
+    let active = true;
+    const unlisteners: (() => void)[] = [];
+
+    onAttendanceUpdated((snap) => {
+      if (!active) return;
+      const store = useAttendanceStore.getState();
+      store.setAttendanceSnapshot(snap);
+      if (store.config) {
+        store.setAttendanceConfig({
+          ...store.config,
+          tokenStatus: "valid",
+          lastHeartbeatAt: snap.fetchedAt,
+          cachedSnapshot: snap,
+        });
+      }
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => {});
+
+    onAttendanceTokenExpired((ev) => {
+      if (!active) return;
+      const store = useAttendanceStore.getState();
+      if (store.config) {
+        store.setAttendanceConfig({ ...store.config, tokenStatus: "expired" });
+      }
+      useLogStore.getState().pushLog(`⚠️ 考勤 Token 失效：${ev.message}`);
+      toast.warning(`考勤登录凭据已失效：${ev.message}`);
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => {});
+
+    onAttendanceMissAlert((ev) => {
+      if (!active) return;
+      useLogStore.getState().pushLog(`⏰ 考勤漏打卡提醒：${ev.message}`);
+      toast.warning(ev.message, { duration: 10000 });
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      for (const fn of unlisteners) fn();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!initialized || checkedStartupAuth.current) return;
     checkedStartupAuth.current = true;
+    void useAttendanceStore.getState().bootstrapAttendance();
     if (settings?.cookies?.length) {
       api
         .whoami()
@@ -204,6 +281,7 @@ export default function App() {
             <Route path="tools" element={<ToolboxPage />} />
             <Route path="project/:id" element={<ProjectPage />} />
             <Route path="work/overview" element={<WorkOverviewPage />} />
+            <Route path="work/attendance" element={<WorkAttendancePage />} />
             <Route path="work/ledger" element={<WorkLedgerPage />} />
             <Route path="work/task/:code" element={<TaskMdPage />} />
             <Route path="work/report" element={<WorkReportPage />} />
@@ -213,6 +291,8 @@ export default function App() {
             <Route path="work/branch" element={<WorkBranchPage />} />
             <Route path="work/mr" element={<WorkMrPage />} />
             <Route path="work/weekly" element={<WorkWeeklyPage />} />
+            <Route path="work/policy-preview" element={<WorkPolicyPreviewPage />} />
+            <Route path="work/policy-pipeline" element={<WorkPolicyPipelinePage />} />
             <Route path="life/overview" element={<LifeOverviewPage />} />
             <Route path="life/journal" element={<LifeJournalPage />} />
             <Route path="life/finance" element={<LifeFinancePage />} />

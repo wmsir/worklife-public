@@ -10,24 +10,29 @@ import {
   CloudUpload,
   Command,
   Copy,
+  FileSearch,
   FileText,
   FileUp,
+  Fingerprint,
+  Folder,
   FolderArchive,
   Heart,
   NotebookPen,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   SlidersHorizontal,
   StickyNote,
   Wallet,
   Wrench,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { useAppStore } from "../store/appStore";
-import { useFocusStore } from "../store/runtimeStore";
+import { useAttendanceStore, useFocusStore } from "../store/runtimeStore";
 
 interface Props {
   open: boolean;
@@ -54,14 +59,16 @@ export function CommandPaletteModal({
   onOpenScratchpad,
 }: Props) {
   const navigate = useNavigate();
-  const { tasks, todos, notes, incrementNoteCopy } = useAppStore(
+  const { tasks, todos, notes, projects, incrementNoteCopy } = useAppStore(
     useShallow((s) => ({
       tasks: s.tasks,
       todos: s.todos,
       notes: s.notes,
+      projects: s.projects,
       incrementNoteCopy: s.incrementNoteCopy,
     })),
   );
+  const refreshAttendance = useAttendanceStore((s) => s.refreshAttendance);
   const startFocus = useFocusStore((s) => s.startFocus);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -72,7 +79,15 @@ export function CommandPaletteModal({
     setQuery("");
     setActiveIndex(0);
     setTimeout(() => inputRef.current?.focus(), 20);
-  }, [open]);
+    const onWinKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onWinKeyDown);
+    return () => window.removeEventListener("keydown", onWinKeyDown);
+  }, [open, onClose]);
 
   const items = useMemo<PaletteItem[]>(() => {
     if (!open) return [];
@@ -177,6 +192,21 @@ export function CommandPaletteModal({
         },
       },
       {
+        id: "act-attendance",
+        group: "快捷操作",
+        title: "刷新考勤打卡与漏打卡检查",
+        subtitle: "查看年度考勤日历、保活 X-token 与发送忘打卡提醒",
+        keywords: "attendance kaoqin daka 考勤 打卡 补卡 忘打卡",
+        icon: RefreshCw,
+        action: () => {
+          onClose();
+          navigate("/work/attendance");
+          void refreshAttendance(undefined, undefined, false).catch((err) => {
+            toast.error(String(err));
+          });
+        },
+      },
+      {
         id: "act-backup",
         group: "快捷操作",
         title: "前往网盘备份指定文件夹",
@@ -208,6 +238,7 @@ export function CommandPaletteModal({
       { id: "pg-todos", group: "页面跳转", title: "全部待办 / 收集箱 / 看板", keywords: "todos kanban inbox 待办 看板", icon: CheckSquare, action: () => { onClose(); navigate("/todos"); } },
       { id: "pg-templates", group: "页面跳转", title: "排期模板管理", keywords: "templates paiqi 排期 模板", icon: CalendarClock, action: () => { onClose(); navigate("/templates"); } },
       { id: "pg-work-ov", group: "页面跳转", title: "工作区概览", keywords: "work overview 工作", icon: Briefcase, action: () => { onClose(); navigate("/work/overview"); } },
+      { id: "pg-work-att", group: "页面跳转", title: "考勤打卡与忘打卡提醒", keywords: "work attendance kaoqin daka 考勤 打卡 补卡", icon: Fingerprint, action: () => { onClose(); navigate("/work/attendance"); } },
       { id: "pg-work-rep", group: "页面跳转", title: "工时填报与检查", keywords: "work report gongshi 工时 填报 检查", icon: Briefcase, action: () => { onClose(); navigate("/work/report"); } },
       { id: "pg-work-flow", group: "页面跳转", title: "任务流转与检查单", keywords: "work flow checklist 流转 检查单", icon: Briefcase, action: () => { onClose(); navigate("/work/flow"); } },
       { id: "pg-work-mr", group: "页面跳转", title: "批量提交 MR / 审批合并", keywords: "work mr merge 合并", icon: Briefcase, action: () => { onClose(); navigate("/work/mr"); } },
@@ -215,6 +246,8 @@ export function CommandPaletteModal({
       { id: "pg-work-miss", group: "页面跳转", title: "个人与团队缺报提醒", keywords: "work miss 缺报", icon: Briefcase, action: () => { onClose(); navigate("/work/miss"); } },
       { id: "pg-work-team", group: "页面跳转", title: "团队工作量统计", keywords: "work team 团队", icon: Briefcase, action: () => { onClose(); navigate("/work/team"); } },
       { id: "pg-ledger", group: "页面跳转", title: "离线任务台账", keywords: "work ledger taizhang 台账", icon: FolderArchive, action: () => { onClose(); navigate("/work/ledger"); } },
+      { id: "pg-policy-preview", group: "页面跳转", title: "保函/保单预览（接口调试 & PDF 预览）", keywords: "policy guarantee pdf preview 保函 保单 预览", icon: FileSearch, action: () => { onClose(); navigate("/work/policy-preview"); } },
+      { id: "pg-policy-pipeline", group: "页面跳转", title: "一键出单流水线（清缓存 + 预览保单）", keywords: "policy pipeline chudan cache 出单 流水线 缓存", icon: Zap, action: () => { onClose(); navigate("/work/policy-pipeline"); } },
       { id: "pg-life-ov", group: "页面跳转", title: "生活概览与习惯打卡", keywords: "life habits countdowns 生活 习惯 倒数日", icon: Heart, action: () => { onClose(); navigate("/life/overview"); } },
       { id: "pg-api-cfg", group: "页面跳转", title: "接口配置与参数规则（修改 IP / 路径 / 参数即时生效）", keywords: "api ip port url config rules 接口 配置 规则 端口 参数", icon: SlidersHorizontal, action: () => { onClose(); navigate("/api-config"); } },
       { id: "pg-settings", group: "页面跳转", title: "系统设置与本地目录", keywords: "settings shezhi 设置 企微 配置", icon: Settings, action: () => { onClose(); navigate("/settings"); } },
@@ -243,7 +276,7 @@ export function CommandPaletteModal({
             await incrementNoteCopy(n.id).catch(() => {});
             toast.success(`已复制片段「${n.title}」`);
           } catch {
-            navigate("/notes");
+            navigate(q ? `/notes?q=${encodeURIComponent(q)}` : "/notes");
           }
           onClose();
         },
@@ -307,7 +340,25 @@ export function CommandPaletteModal({
             badge: td.done ? "已完成" : `P${td.priority}`,
             action: () => {
               onClose();
-              navigate("/todos");
+              navigate(q ? `/todos?q=${encodeURIComponent(q)}` : "/todos");
+            },
+          }))
+      : [];
+
+    const matchedProjects: PaletteItem[] = q
+      ? projects
+          .filter((p) => p.name.toLowerCase().includes(q))
+          .slice(0, 5)
+          .map((p) => ({
+            id: `proj-${p.id}`,
+            group: "项目文件夹",
+            title: p.name,
+            subtitle: `${p.kind === "life" ? "生活区" : "工作区"} · ${p.folderName || "根目录"}`,
+            keywords: `${p.name} ${p.folderName}`,
+            icon: Folder,
+            action: () => {
+              onClose();
+              navigate(`/project/${encodeURIComponent(p.id)}`);
             },
           }))
       : [];
@@ -322,16 +373,18 @@ export function CommandPaletteModal({
             it.keywords.toLowerCase().includes(q),
         );
 
-    return [...filteredBase, ...matchedNotes, ...matchedTasks, ...matchedTodos].slice(0, 18);
+    return [...filteredBase, ...matchedProjects, ...matchedNotes, ...matchedTasks, ...matchedTodos].slice(0, 18);
   }, [
     open,
     query,
+    projects,
     tasks,
     todos,
     notes,
     onClose,
     onOpenQuickCapture,
     onOpenScratchpad,
+    refreshAttendance,
     startFocus,
     navigate,
     incrementNoteCopy,

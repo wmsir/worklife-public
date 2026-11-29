@@ -42,7 +42,7 @@ const COLOR_SWATCHES = [
   "#ef4444",
   "#ec4899",
 ];
-const COUNTDOWN_CATEGORIES = ["纪念日", "生日", "账单", "体检", "证件", "出行", "其他"];
+const COUNTDOWN_CATEGORIES = ["重要日程", "纪念日", "生日", "账单", "体检", "证件", "出行", "其他"];
 
 interface HabitModalProps {
   open: boolean;
@@ -56,7 +56,7 @@ function HabitModal({ open, initial, onClose, onSave }: HabitModalProps) {
   const [icon, setIcon] = useState("💧");
   const [color, setColor] = useState("#10b981");
   const [frequency, setFrequency] = useState<"daily" | "weekly">("daily");
-  const [targetPerWeek, setTargetPerWeek] = useState(7);
+  const [targetPerWeekInput, setTargetPerWeekInput] = useState("7");
   const [reminderTime, setReminderTime] = useState("");
   const [archived, setArchived] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -68,7 +68,7 @@ function HabitModal({ open, initial, onClose, onSave }: HabitModalProps) {
       setIcon(initial.icon || "✅");
       setColor(initial.color || "#10b981");
       setFrequency(initial.frequency === "weekly" ? "weekly" : "daily");
-      setTargetPerWeek(initial.targetPerWeek || 7);
+      setTargetPerWeekInput(String(initial.targetPerWeek || 7));
       setReminderTime(initial.reminderTime || "");
       setArchived(Boolean(initial.archived));
     } else {
@@ -76,11 +76,20 @@ function HabitModal({ open, initial, onClose, onSave }: HabitModalProps) {
       setIcon("💧");
       setColor("#10b981");
       setFrequency("daily");
-      setTargetPerWeek(7);
+      setTargetPerWeekInput("7");
       setReminderTime("");
       setArchived(false);
     }
   }, [open, initial]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -90,6 +99,7 @@ function HabitModal({ open, initial, onClose, onSave }: HabitModalProps) {
       toast.error("请输入习惯名称");
       return;
     }
+    const rawTarget = Math.round(Number(targetPerWeekInput) || 7);
     setSaving(true);
     try {
       await onSave({
@@ -98,7 +108,7 @@ function HabitModal({ open, initial, onClose, onSave }: HabitModalProps) {
         icon: icon.trim() || "✅",
         color,
         frequency,
-        targetPerWeek: Math.min(7, Math.max(1, Number(targetPerWeek) || 7)),
+        targetPerWeek: Math.min(7, Math.max(1, rawTarget)),
         reminderTime: reminderTime.trim() || null,
         archived,
         createdAt: initial?.createdAt || "",
@@ -204,8 +214,13 @@ function HabitModal({ open, initial, onClose, onSave }: HabitModalProps) {
                 type="number"
                 min={1}
                 max={7}
-                value={targetPerWeek}
-                onChange={(e) => setTargetPerWeek(Number(e.target.value))}
+                step={1}
+                value={targetPerWeekInput}
+                onChange={(e) => setTargetPerWeekInput(e.target.value)}
+                onBlur={() => {
+                  const n = Math.round(Number(targetPerWeekInput) || 7);
+                  setTargetPerWeekInput(String(Math.min(7, Math.max(1, n))));
+                }}
                 className="w-full rounded-lg border border-gray-200 px-2.5 py-2 text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
               />
             </div>
@@ -282,15 +297,29 @@ function CountdownModal({ open, initial, onClose, onSave }: CountdownModalProps)
       setNote(initial.note || "");
     } else {
       setTitle("");
-      setTargetDate(addDaysYmd(today, 7));
+      setTargetDate(addDaysYmd(todayYmd(), 7));
       setCategory("纪念日");
       setAnnual(false);
       setColor("#6366f1");
       setNote("");
     }
-  }, [open, initial, today]);
+  }, [open, initial]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
+
+  const categoryOptions =
+    category && !COUNTDOWN_CATEGORIES.includes(category)
+      ? [category, ...COUNTDOWN_CATEGORIES]
+      : COUNTDOWN_CATEGORIES;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -368,7 +397,7 @@ function CountdownModal({ open, initial, onClose, onSave }: CountdownModalProps)
                 onChange={(e) => setCategory(e.target.value)}
                 className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
               >
-                {COUNTDOWN_CATEGORIES.map((c) => (
+                {categoryOptions.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
@@ -517,7 +546,7 @@ export function LifeOverviewPage() {
   const lifeProjectIds = useMemo(() => {
     return new Set(
       projects
-        .filter((p) => p.kind === "life" || p.id !== "work")
+        .filter((p) => p.kind !== "work")
         .map((p) => p.id),
     );
   }, [projects]);

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Check,
   Code2,
@@ -320,7 +321,15 @@ export function NotesPage() {
       incrementNoteCopy: s.incrementNoteCopy,
     })),
   );
-  const [search, setSearch] = useState("");
+  const [searchParams] = useSearchParams();
+  const [search, setSearch] = useState(() => searchParams.get("q") || "");
+
+  useEffect(() => {
+    const qParam = searchParams.get("q");
+    if (qParam !== null) {
+      setSearch(qParam);
+    }
+  }, [searchParams]);
   const [areaFilter, setAreaFilter] = useState<"all" | NoteArea>("all");
   const [kindFilter, setKindFilter] = useState<"all" | NoteKind>("all");
   const [tagFilter, setTagFilter] = useState("");

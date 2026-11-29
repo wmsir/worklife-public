@@ -67,7 +67,7 @@ function RecurringBillModal({ open, initial, onClose, onSave }: BillModalProps) 
   const [name, setName] = useState("");
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("居住");
-  const [dueDay, setDueDay] = useState(1);
+  const [dueDayInput, setDueDayInput] = useState("1");
   const [account, setAccount] = useState("银行卡");
   const [note, setNote] = useState("");
   const [active, setActive] = useState(true);
@@ -79,7 +79,7 @@ function RecurringBillModal({ open, initial, onClose, onSave }: BillModalProps) 
       setName(initial.name);
       setAmount(String(initial.amount));
       setCategory(initial.category);
-      setDueDay(initial.dueDay);
+      setDueDayInput(String(initial.dueDay));
       setAccount(initial.account);
       setNote(initial.note);
       setActive(initial.active);
@@ -87,22 +87,32 @@ function RecurringBillModal({ open, initial, onClose, onSave }: BillModalProps) 
       setName("");
       setAmount("");
       setCategory("居住");
-      setDueDay(1);
+      setDueDayInput("1");
       setAccount("银行卡");
       setNote("");
       setActive(true);
     }
   }, [open, initial]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const numAmt = Number(amount);
-    if (!name.trim() || !numAmt || numAmt <= 0) {
+    if (!name.trim() || !Number.isFinite(numAmt) || numAmt <= 0) {
       toast.error("请输入有效的账单名称和正数金额");
       return;
     }
+    const rawDue = Math.round(Number(dueDayInput) || 1);
     setSaving(true);
     try {
       await onSave({
@@ -110,7 +120,7 @@ function RecurringBillModal({ open, initial, onClose, onSave }: BillModalProps) 
         name: name.trim(),
         amount: numAmt,
         category,
-        dueDay: Math.min(31, Math.max(1, Number(dueDay) || 1)),
+        dueDay: Math.min(31, Math.max(1, rawDue)),
         account,
         note: note.trim(),
         active,
@@ -172,8 +182,13 @@ function RecurringBillModal({ open, initial, onClose, onSave }: BillModalProps) 
                 type="number"
                 min={1}
                 max={31}
-                value={dueDay}
-                onChange={(e) => setDueDay(Number(e.target.value))}
+                step={1}
+                value={dueDayInput}
+                onChange={(e) => setDueDayInput(e.target.value)}
+                onBlur={() => {
+                  const n = Math.round(Number(dueDayInput) || 1);
+                  setDueDayInput(String(Math.min(31, Math.max(1, n))));
+                }}
                 className="w-full rounded-lg border border-gray-200 px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
               />
             </div>
@@ -278,6 +293,15 @@ function TxEditModal({ tx, onClose, onSave }: TxEditModalProps) {
     setNote(tx.note);
   }, [tx]);
 
+  useEffect(() => {
+    if (!tx) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [tx, onClose]);
+
   if (!tx) return null;
 
   const cats = kind === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
@@ -285,7 +309,7 @@ function TxEditModal({ tx, onClose, onSave }: TxEditModalProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const num = Number(amount);
-    if (!num || num <= 0 || !date) {
+    if (!Number.isFinite(num) || num <= 0 || !date) {
       toast.error("请输入有效的金额与日期");
       return;
     }
@@ -558,11 +582,13 @@ export function LifeFinancePage() {
     [data.recurringBills],
   );
 
+  const [recordingBillId, setRecordingBillId] = useState<string | null>(null);
+
   const handleQuickAddTx = async (e: React.FormEvent) => {
     e.preventDefault();
     const num = Number(quickAmount);
-    if (!num || num <= 0) {
-      toast.error("请输入大于 0 的金额");
+    if (!Number.isFinite(num) || num <= 0) {
+      toast.error("请输入大于 0 的有限金额");
       return;
     }
     setAddingTx(true);
@@ -606,8 +632,9 @@ export function LifeFinancePage() {
 
   const handleSaveBudget = async (e: React.FormEvent) => {
     e.preventDefault();
-    const val = Number(budgetInput);
-    if (Number.isNaN(val) || val < 0) {
+    const trimmed = budgetInput.trim();
+    const val = Number(trimmed);
+    if (!trimmed || !Number.isFinite(val) || val < 0) {
       toast.error("请输入合法的预算金额");
       return;
     }
@@ -1067,11 +1094,21 @@ export function LifeFinancePage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            deleteTransaction(tx.id)
-                              .then(() => toast.success("已删除明细"))
-                              .catch((e) => toast.error(String(e)))
-                          }
+                          onClick={async () => {
+                            const ok = await confirmDialog({
+                              title: "删除该条收支明细？",
+                              description: `${tx.date} · ${tx.category} ${tx.kind === "income" ? "+" : "-"}¥${tx.amount.toFixed(2)}`,
+                              confirmText: "确认删除",
+                              tone: "danger",
+                            });
+                            if (!ok) return;
+                            try {
+                              await deleteTransaction(tx.id);
+                              toast.success("已删除明细");
+                            } catch (e) {
+                              toast.error(String(e));
+                            }
+                          }}
                           className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600"
                           title="删除"
                         >
@@ -1157,16 +1194,21 @@ export function LifeFinancePage() {
                       ) : (
                         <button
                           type="button"
-                          onClick={() =>
-                            recordRecurringBillForMonth(bill.id, selectedMonth)
-                              .then(() =>
-                                toast.success(
-                                  `已将「${bill.name}」¥${bill.amount} 记入 ${selectedMonth}`,
-                                ),
-                              )
-                              .catch((e) => toast.error(String(e)))
-                          }
-                          className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                          disabled={recordingBillId === bill.id}
+                          onClick={async () => {
+                            setRecordingBillId(bill.id);
+                            try {
+                              await recordRecurringBillForMonth(bill.id, selectedMonth);
+                              toast.success(
+                                `已将「${bill.name}」¥${bill.amount} 记入 ${selectedMonth}`,
+                              );
+                            } catch (e) {
+                              toast.error(String(e));
+                            } finally {
+                              setRecordingBillId(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
                         >
                           <Plus className="h-3 w-3" />
                           <span>一键记入 {selectedMonth}</span>

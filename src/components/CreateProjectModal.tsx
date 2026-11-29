@@ -49,13 +49,23 @@ export function CreateProjectModal({
   useEffect(() => {
     if (!open) return;
     const initPid = (defaultParentId ?? "").trim();
-    const pObj = initPid ? projects.find((p) => p.id === initPid) : null;
+    const storeProjects = useAppStore.getState().projects;
+    const pObj = initPid ? storeProjects.find((p) => p.id === initPid) : null;
     const initKind: ProjectKind = pObj?.kind ?? defaultKind ?? "life";
     setName("");
     setParentId(initPid);
     setKind(initKind);
     setColor(pObj?.color || (initKind === "work" ? "#2563eb" : "#10b981"));
-  }, [open, defaultParentId, defaultKind, projects]);
+  }, [open, defaultParentId, defaultKind]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 

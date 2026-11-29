@@ -16,6 +16,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { TencentDocPushModal } from "../components/TencentDocPushModal";
 import { TaskProgressSlider } from "../components/TaskProgressSlider";
 import { api } from "../lib/api";
@@ -170,7 +171,18 @@ export function TaskMdPage() {
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
-            onClick={() => navigate("/work/ledger")}
+            onClick={async () => {
+              if (dirty) {
+                const ok = await confirmDialog({
+                  title: "未保存提示",
+                  description: "当前需求文档有未保存修改，确定离开吗？",
+                  confirmText: "放弃修改并离开",
+                  tone: "warning",
+                });
+                if (!ok) return;
+              }
+              navigate("/work/ledger");
+            }}
             className="rounded-lg border border-gray-200 p-1.5 text-gray-600 hover:bg-gray-50"
             title="返回任务台账"
           >
@@ -196,8 +208,8 @@ export function TaskMdPage() {
                 <span>发版: {task.releaseDate || "-"}</span>
                 <span>状态: {task.status}</span>
                 <span>分支: {task.branch || "-"}</span>
-                <div className="flex items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/70 px-2 py-0.5">
-                  <span className="text-[11px] font-medium text-slate-600">进度</span>
+                <div className="flex items-center gap-2.5 rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-1">
+                  <span className="shrink-0 text-[11px] font-medium text-slate-600">进度</span>
                   <TaskProgressSlider
                     value={getTaskProgress(task)}
                     disabled={isTaskEffectivelyDone(task, todayYmd())}

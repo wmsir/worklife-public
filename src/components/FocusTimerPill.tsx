@@ -31,6 +31,9 @@ function playFocusBeep() {
     gain.connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + 0.45);
+    osc.onended = () => {
+      void ctx.close().catch(() => {});
+    };
   } catch {
     // Ignore audio context blocked errors
   }
@@ -102,6 +105,7 @@ export function FocusTimerPill() {
         const st = useFocusStore.getState();
         const tid = st.focusTodoId;
         const title = st.focusTitle;
+        st.stopFocus();
         if (tid) {
           incrementTodoPomodoro(tid).catch(() => {});
         }

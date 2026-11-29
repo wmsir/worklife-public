@@ -83,6 +83,7 @@ const SOLAR_TERM_C_20C = [
 const SOLAR_TERM_DELTAS: Record<string, number> = {
   "2019-0": -1,
   "2026-3": -1,
+  "2027-20": 1,
   "2084-5": 1,
   "2008-9": 1,
   "2002-14": 1,
@@ -105,7 +106,7 @@ const LUNAR_FESTIVALS: Record<string, string> = {
   "腊月廿四": "南小年",
 };
 
-const chineseCalendarFmt = new Intl.DateTimeFormat("zh-CN-u-ca-chinese", {
+const chineseCalendarFmt = new Intl.DateTimeFormat("zh-CN-u-ca-chinese-nu-latn", {
   year: "numeric",
   month: "long",
   day: "numeric",

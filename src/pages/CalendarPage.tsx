@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   BookOpen,
@@ -14,6 +14,7 @@ import {
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { CalendarDateTile, DateBadge } from "../components/DateBadge";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { MonthPicker } from "../components/DatePicker";
 import { TodoEditModal } from "../components/TodoEditModal";
 import { TodoRow } from "../components/TodoRow";
@@ -94,14 +95,34 @@ export function CalendarPage() {
     [projects],
   );
 
+  useEffect(() => {
+    if (projects.length > 0 && !projects.some((p) => p.id === quickProjectId)) {
+      setQuickProjectId(projects[0].id);
+    }
+  }, [projects, quickProjectId]);
+
+  const metaSeqRef = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .listJournals()
+      .then((jList) => {
+        if (active) setJournals(jList);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const loadCalendarMeta = useCallback(async (y: number, m: number) => {
+    const seq = ++metaSeqRef.current;
     try {
-      const [info, jList] = await Promise.all([
-        api.getCalendarMonthInfo(y, m),
-        api.listJournals(),
-      ]);
-      setCnMap(info);
-      setJournals(jList);
+      const info = await api.getCalendarMonthInfo(y, m);
+      if (seq === metaSeqRef.current) {
+        setCnMap(info);
+      }
     } catch {
       // Ignore transient error
     }
@@ -618,11 +639,21 @@ export function CalendarPage() {
                       setEditingTodo(t);
                       setModalOpen(true);
                     }}
-                    onDelete={(id) =>
-                      deleteTodo(id)
-                        .then(() => toast.success("已删除待办"))
-                        .catch((e) => toast.error(String(e)))
-                    }
+                    onDelete={async (id) => {
+                      const ok = await confirmDialog({
+                        title: `删除待办「${td.title}」？`,
+                        description: "删除后不可恢复。",
+                        confirmText: "删除",
+                        tone: "danger",
+                      });
+                      if (!ok) return;
+                      try {
+                        await deleteTodo(id);
+                        toast.success("已删除待办");
+                      } catch (e) {
+                        toast.error(String(e));
+                      }
+                    }}
                   />
                 ))}
               </div>

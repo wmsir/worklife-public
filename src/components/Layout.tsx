@@ -16,9 +16,11 @@ import {
   CloudUpload,
   Command,
   ExternalLink,
+  FileSearch,
   FileSpreadsheet,
   FileText,
   FileUp,
+  Fingerprint,
   FolderArchive,
   GitBranch,
   GitMerge,
@@ -45,6 +47,7 @@ import {
   Workflow,
   Wrench,
   X,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
@@ -58,6 +61,7 @@ import {
 import type { CnDayInfo, ProbeResult, Project } from "../lib/types";
 import { useAppStore } from "../store/appStore";
 import { AlmanacPopover } from "./AlmanacPopover";
+import { AttendanceBadge } from "./AttendanceBadge";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import { confirmDialog } from "./ConfirmDialog";
 import { CreateProjectModal } from "./CreateProjectModal";
@@ -72,6 +76,7 @@ import { useMonthlyMissStore, useWorkQueryCacheStore } from "../store/runtimeSto
 
 const WORK_SUB_NAV = [
   { label: "概览", path: "/work/overview", icon: LayoutDashboard },
+  { label: "考勤打卡", path: "/work/attendance", icon: Fingerprint },
   { label: "填报与检查", path: "/work/report", icon: FileSpreadsheet },
   { label: "任务流转与检查单", path: "/work/flow", icon: Workflow },
   { label: "缺报提醒", path: "/work/miss", icon: BellRing },
@@ -80,6 +85,8 @@ const WORK_SUB_NAV = [
   { label: "提交 MR", path: "/work/mr", icon: GitMerge },
   { label: "任务台账(离线)", path: "/work/ledger", icon: FolderArchive },
   { label: "工作周报", path: "/work/weekly", icon: FileText },
+  { label: "保函/保单预览", path: "/work/policy-preview", icon: FileSearch },
+  { label: "一键出单流水线", path: "/work/policy-pipeline", icon: Zap },
   { label: "工作待办与文件夹", path: "/project/work", icon: CheckSquare },
 ];
 
@@ -154,13 +161,32 @@ export function Layout() {
   const prevWinWidthRef = useRef<number>(
     typeof window !== "undefined" ? window.innerWidth : 1360,
   );
-  const today = todayYmd();
+  const [today, setToday] = useState(() => todayYmd());
 
   useEffect(() => {
+    const syncToday = () => {
+      const cur = todayYmd();
+      setToday((prev) => (prev === cur ? prev : cur));
+    };
     api
       .getTodayCnInfo()
       .then(setTodayCnInfo)
       .catch(() => {});
+    const timer = window.setInterval(() => {
+      const next = todayYmd();
+      setToday((prev) => {
+        if (prev !== next) {
+          api.getTodayCnInfo().then(setTodayCnInfo).catch(() => {});
+          return next;
+        }
+        return prev;
+      });
+    }, 60_000);
+    window.addEventListener("focus", syncToday);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", syncToday);
+    };
   }, []);
 
   useEffect(() => {
@@ -433,6 +459,7 @@ export function Layout() {
     if (p === "/life/journal") return ["生活", "每日简记与复盘"];
     if (p === "/life/finance") return ["生活", "轻记账与预算"];
     if (p === "/work/overview") return ["工作", "概览"];
+    if (p === "/work/attendance") return ["工作", "考勤打卡"];
     if (p === "/work/report") return ["工作", "填报与检查"];
     if (p === "/work/flow") return ["工作", "任务流转与检查单"];
     if (p === "/work/miss") return ["工作", "缺报提醒"];
@@ -441,6 +468,8 @@ export function Layout() {
     if (p === "/work/mr") return ["工作", "提交 MR"];
     if (p === "/work/ledger") return ["工作", "任务台账（离线）"];
     if (p === "/work/weekly") return ["工作", "工作周报"];
+    if (p === "/work/policy-preview") return ["工作", "保函/保单预览"];
+    if (p === "/work/policy-pipeline") return ["工作", "一键出单流水线"];
     if (p.startsWith("/work/task/")) {
       return ["工作", "任务详情", decodeURIComponent(p.replace("/work/task/", ""))];
     }
@@ -528,6 +557,12 @@ export function Layout() {
             icon={Calendar}
           />
           <NavIconLink
+            to="/todos"
+            active={location.pathname === "/todos"}
+            title="全部待办"
+            icon={ListTodo}
+          />
+          <NavIconLink
             to="/notes"
             active={location.pathname === "/notes"}
             title="便签与片段"
@@ -559,6 +594,12 @@ export function Layout() {
             active={location.pathname === "/work/overview"}
             title="工作概览"
             icon={Briefcase}
+          />
+          <NavIconLink
+            to="/work/attendance"
+            active={location.pathname === "/work/attendance"}
+            title="考勤打卡与忘打卡提醒"
+            icon={Fingerprint}
           />
           <NavIconLink
             to="/life/overview"
@@ -1030,6 +1071,8 @@ export function Layout() {
 
             <AlmanacPopover today={today} todayCnInfo={todayCnInfo} />
 
+            <AttendanceBadge />
+
             <MonthlyMissBadge />
           </div>
 
@@ -1142,8 +1185,9 @@ export function Layout() {
                             key={td.id}
                             type="button"
                             onMouseDown={() => {
+                              const q = searchText.trim();
                               setSearchText("");
-                              navigate("/todos");
+                              navigate(q ? `/todos?q=${encodeURIComponent(q)}` : "/todos");
                             }}
                             className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-blue-50"
                           >
@@ -1177,7 +1221,11 @@ export function Layout() {
                             key={nt.id}
                             type="button"
                             onMouseDown={() => {
+                              const q = searchText.trim();
                               setSearchText("");
+                              const notesTarget = q
+                                ? `/notes?q=${encodeURIComponent(q)}`
+                                : "/notes";
                               if (nt.kind === "snippet") {
                                 void navigator.clipboard
                                   .writeText(nt.content)
@@ -1185,9 +1233,9 @@ export function Layout() {
                                     void incrementNoteCopy(nt.id).catch(() => {});
                                     toast.success(`已复制片段「${nt.title}」`);
                                   })
-                                  .catch(() => navigate("/notes"));
+                                  .catch(() => navigate(notesTarget));
                               } else {
-                                navigate("/notes");
+                                navigate(notesTarget);
                               }
                             }}
                             className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-blue-50"
@@ -1238,7 +1286,10 @@ export function Layout() {
       {ctxMenu && (
         <div
           className="fixed z-50 w-40 rounded-xl border border-gray-200 bg-white py-1 text-xs shadow-lg"
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          style={{
+            left: Math.max(8, Math.min(ctxMenu.x, (typeof window !== "undefined" ? window.innerWidth : 1200) - 180)),
+            top: Math.max(8, Math.min(ctxMenu.y, (typeof window !== "undefined" ? window.innerHeight : 800) - 220)),
+          }}
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -1531,7 +1582,11 @@ export function Layout() {
         <QuickCaptureModal
           open={quickCaptureOpen}
           onClose={() => setQuickCaptureOpen(false)}
-          defaultProjectId={location.pathname.startsWith("/life") ? "life" : "work"}
+          defaultProjectId={(() => {
+            const m = location.pathname.match(/^\/project\/([^/]+)/);
+            if (m) return decodeURIComponent(m[1]);
+            return location.pathname.startsWith("/life") ? "life" : "work";
+          })()}
         />
       )}
       {cmdOpen && (

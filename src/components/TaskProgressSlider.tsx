@@ -49,17 +49,18 @@ export function TaskProgressSlider({
   className = "",
 }: TaskProgressSliderProps) {
   const safeValue = Math.max(0, Math.min(100, Math.round(value || 0)));
-  const [draggingValue, setDraggingValue] = useState<number | null>(null);
-  const lastCommittedRef = useRef<number>(safeValue);
+  const draftRef = useRef<number | null>(null);
+  const [draftValue, setDraftValue] = useState<number | null>(null);
 
-  const displayValue = draggingValue ?? safeValue;
+  const displayValue = draftValue ?? safeValue;
   const tone = getProgressTone(displayValue);
 
-  const commitIfChanged = (rawNext?: number) => {
-    const next = Math.max(0, Math.min(100, Math.round(rawNext ?? displayValue)));
-    setDraggingValue(null);
-    if (next !== safeValue || next !== lastCommittedRef.current) {
-      lastCommittedRef.current = next;
+  const commitDraft = () => {
+    const next = draftRef.current;
+    if (next === null) return;
+    draftRef.current = null;
+    setDraftValue(null);
+    if (next !== safeValue) {
       onCommit(next);
     }
   };
@@ -101,7 +102,7 @@ export function TaskProgressSlider({
         </div>
         <div
           className={`pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-xs transition-transform group-hover:scale-110 ${tone.dot}`}
-          style={{ left: `${displayValue}%` }}
+          style={{ left: `calc(7px + (100% - 14px) * ${displayValue} / 100)` }}
         />
         <input
           type="range"
@@ -111,16 +112,13 @@ export function TaskProgressSlider({
           aria-label="任务进度百分比"
           value={displayValue}
           onChange={(e) => {
-            setDraggingValue(Number(e.target.value));
+            const next = Math.max(0, Math.min(100, Math.round(Number(e.target.value) || 0)));
+            draftRef.current = next;
+            setDraftValue(next);
           }}
-          onPointerUp={() => commitIfChanged()}
-          onMouseUp={() => commitIfChanged()}
-          onTouchEnd={() => commitIfChanged()}
-          onBlur={() => {
-            if (draggingValue !== null) {
-              commitIfChanged(draggingValue);
-            }
-          }}
+          onPointerUp={commitDraft}
+          onPointerCancel={commitDraft}
+          onBlur={commitDraft}
           onKeyUp={(e) => {
             if (
               e.key === "ArrowLeft" ||
@@ -130,7 +128,7 @@ export function TaskProgressSlider({
               e.key === "Home" ||
               e.key === "End"
             ) {
-              commitIfChanged(Number(e.currentTarget.value));
+              commitDraft();
             }
           }}
           className="absolute inset-0 h-full w-full cursor-ew-resize opacity-0"

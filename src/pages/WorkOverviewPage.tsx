@@ -56,8 +56,10 @@ export function WorkOverviewPage() {
     setSyncingProfile(true);
     try {
       const info = await api.whoami();
-      setUser(info);
-      toast.success(`已同步个人数据与交付产能：${info.realName}`);
+      if (useAppStore.getState().user !== null) {
+        setUser(info);
+        toast.success(`已同步个人数据与交付产能：${info.realName}`);
+      }
     } catch (e) {
       toast.error(`同步失败：${String(e)}`);
     } finally {
@@ -84,7 +86,7 @@ export function WorkOverviewPage() {
     () =>
       tasks.filter(
         (t) =>
-          t.releaseDate &&
+          isValidYmd(t.releaseDate) &&
           t.releaseDate >= week.start &&
           t.releaseDate <= week.end,
       ).length,
@@ -113,7 +115,7 @@ export function WorkOverviewPage() {
       const start = addDaysYmd(week.start, i * 7);
       const end = addDaysYmd(start, 6);
       const cnt = tasks.filter(
-        (t) => t.releaseDate && t.releaseDate >= start && t.releaseDate <= end,
+        (t) => isValidYmd(t.releaseDate) && t.releaseDate >= start && t.releaseDate <= end,
       ).length;
       weeks.push({
         label: i === 0 ? "本周" : `第${i + 1}周`,
@@ -189,7 +191,7 @@ export function WorkOverviewPage() {
       tasks
         .filter(
           (t) =>
-            t.releaseDate &&
+            isValidYmd(t.releaseDate) &&
             t.releaseDate >= today &&
             t.status !== "已发版" &&
             t.status !== "已关闭",
@@ -212,8 +214,12 @@ export function WorkOverviewPage() {
         cap.month ||
         cap.cardCount !== undefined),
   );
-  const capVal = Number(cap?.personalDeliveryCapacity ?? 0);
-  const stdVal = Number(cap?.personalDeliveryCapacityStandard ?? 0);
+  const rawCap = Number(cap?.personalDeliveryCapacity);
+  const rawStd = Number(cap?.personalDeliveryCapacityStandard);
+  const rawCoef = Number(cap?.devWorkCoefficient);
+  const capVal = Number.isFinite(rawCap) ? rawCap : 0;
+  const stdVal = Number.isFinite(rawStd) ? rawStd : 0;
+  const coefVal = Number.isFinite(rawCoef) ? rawCoef : 0;
   const capPct = stdVal > 0 ? Math.min(100, Math.round((capVal / stdVal) * 100)) : 0;
   const orgName = user?.orgName || user?.user?.org?.name || "";
   const userErp = user?.erp || user?.user?.userErp || user?.user?.erp || "";
@@ -538,7 +544,7 @@ export function WorkOverviewPage() {
                   <div>
                     <div className="text-[10px] text-slate-400">卡片 / 系数</div>
                     <div className="font-semibold text-slate-800">
-                      {cap.cardCount ?? 0} / {Number(cap.devWorkCoefficient ?? 0).toFixed(2)}
+                      {cap.cardCount ?? 0} / {coefVal.toFixed(2)}
                     </div>
                   </div>
                 </div>

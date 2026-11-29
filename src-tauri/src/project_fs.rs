@@ -8,7 +8,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::settings::data_root_dir;
 use crate::store::{
-    atomic_write_json, atomic_write_text, load_projects_from_root, now_iso,
+    atomic_write_json, atomic_write_text, load_projects_from_root, meta_dir, now_iso,
     resolve_project_dir_in_root, sanitize_fs_segment, today_ymd, Project, FILE_LOCK,
 };
 use crate::tasks::{
@@ -416,16 +416,20 @@ pub fn project_fs_import_files_in_root(
 }
 
 fn check_linked_child_project<'a>(
+    root: &Path,
     projects: &'a [Project],
     project_id: &str,
-    rel_path: &str,
+    target_path: &Path,
 ) -> Option<&'a Project> {
-    if rel_path.contains('/') || rel_path.is_empty() {
-        return None;
-    }
     projects.iter().find(|p| {
-        p.parent_id.as_deref() == Some(project_id)
-            && p.folder_name.eq_ignore_ascii_case(rel_path)
+        if p.id == project_id {
+            return false;
+        }
+        if let Ok(p_dir) = resolve_project_dir_in_root(root, projects, &p.id) {
+            target_path == p_dir || p_dir.starts_with(target_path)
+        } else {
+            false
+        }
     })
 }
 
@@ -441,7 +445,7 @@ pub fn project_fs_rename_in_root(
         return Err(format!("文件或目录不存在: {rel_path}"));
     }
     if old_path.is_dir() {
-        if let Some(child) = check_linked_child_project(&projects, project_id, &old_rel) {
+        if let Some(child) = check_linked_child_project(root, &projects, project_id, &old_path) {
             return Err(format!(
                 "「{}」是子项目的专属目录，请在子项目卡片或侧边栏右键菜单中直接重命名该子项目",
                 child.name
@@ -467,7 +471,10 @@ pub fn project_fs_rename_in_root(
     if new_path == old_path {
         return build_entry(&new_path, safe_new_rel, None);
     }
-    if new_path.exists() {
+    let is_case_only = old_path
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&new_path.to_string_lossy());
+    if new_path.exists() && !is_case_only {
         return Err(format!("目标名称已存在: {clean_new}"));
     }
 
@@ -486,15 +493,31 @@ pub fn project_fs_delete_in_root(
         return Err(format!("文件或目录不存在: {rel_path}"));
     }
     if target_path.is_dir() {
-        if let Some(child) = check_linked_child_project(&projects, project_id, &norm_rel) {
+        if let Some(child) = check_linked_child_project(root, &projects, project_id, &target_path) {
             return Err(format!(
                 "「{}」是子项目的专属目录，请通过删除子项目来移除",
                 child.name
             ));
         }
-        fs::remove_dir_all(&target_path).map_err(|e| format!("删除文件夹失败: {e}"))?;
-    } else {
-        fs::remove_file(&target_path).map_err(|e| format!("删除文件失败: {e}"))?;
+    }
+
+    let trash_dir = meta_dir(root).join("trash");
+    fs::create_dir_all(&trash_dir).map_err(|e| format!("创建回收站目录失败: {e}"))?;
+    let ts = Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let base_name = target_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(sanitize_fs_segment)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "deleted".to_string());
+    let uid = &uuid::Uuid::new_v4().to_string()[..8];
+    let trash_dest = trash_dir.join(format!("{ts}-{uid}-{base_name}"));
+    if fs::rename(&target_path, &trash_dest).is_err() {
+        if target_path.is_dir() {
+            fs::remove_dir_all(&target_path).map_err(|e| format!("删除文件夹失败: {e}"))?;
+        } else {
+            fs::remove_file(&target_path).map_err(|e| format!("删除文件失败: {e}"))?;
+        }
     }
     Ok(())
 }

@@ -57,14 +57,15 @@ export function WorkTeamPage() {
     return () => window.clearInterval(timer);
   }, [queriedAtMs]);
 
-  const declareErp = user?.user.userErp || user?.user.erp || "";
+  const declareErp = user?.erp || user?.user?.userErp || user?.user?.erp || "";
   const cap = user?.capacity;
 
   const handleCountTeam = async () => {
-    if (!user || !declareErp) {
+    if (!user) {
       toast.error("请先登录 DevOps");
       return;
     }
+    const reqOwnerKey = `${user.erp || user.user?.userErp || ""}|${user.realName || ""}`;
     setLoading(true);
     try {
       const res = await wtCall<TeamWorkTimeResult>("count_work_time", {
@@ -72,6 +73,13 @@ export function WorkTeamPage() {
         user: user.user,
         name_filter: nameFilter.trim() || null,
       });
+      const latestUser = useAppStore.getState().user;
+      const latestOwnerKey = latestUser
+        ? `${latestUser.erp || latestUser.user?.userErp || ""}|${latestUser.realName || ""}`
+        : null;
+      if (!latestUser || latestOwnerKey !== reqOwnerKey) {
+        return;
+      }
       const fetchedAt = nowDateTimeStr();
       const fetchedAtMs = Date.now();
       setNowMs(fetchedAtMs);
@@ -238,7 +246,7 @@ export function WorkTeamPage() {
               <span>
                 统计范围：<strong className="text-gray-800">{result.org}</strong>
               </span>
-              <span>纳入迭代：{result.sprints.join("、") || "无"}</span>
+              <span>纳入迭代：{(result.sprints ?? []).join("、") || "无"}</span>
             </div>
             {queriedAt && (
               <div className="flex flex-wrap items-center gap-2">
@@ -373,11 +381,19 @@ export function WorkTeamPage() {
                 </tr>
               ) : (
                 sortedMembers.map((m) => {
-                  const pct = (Number(m.achieve || 0) * 100).toFixed(0);
+                  const achieveNum = Number(m.achieve);
+                  const safeAchieve = Number.isFinite(achieveNum) ? achieveNum : 0;
+                  const totalNum = Number(m.total);
+                  const safeTotal = Number.isFinite(totalNum) ? totalNum : 0;
+                  const targetNum = Number(m.target);
+                  const safeTarget = Number.isFinite(targetNum) ? targetNum : 0;
+                  const gapNum = Number(m.gap);
+                  const safeGap = Number.isFinite(gapNum) ? gapNum : 0;
+                  const pct = (safeAchieve * 100).toFixed(0);
                   const cls =
-                    m.achieve >= 0.9
+                    safeAchieve >= 0.9
                       ? "bg-emerald-100 text-emerald-700"
-                      : m.achieve >= 0.7
+                      : safeAchieve >= 0.7
                         ? "bg-amber-100 text-amber-800"
                         : "bg-red-100 text-red-700";
                   const sprintTxt = Object.entries(m.sprints || {})
@@ -388,10 +404,10 @@ export function WorkTeamPage() {
                     <tr key={m.name} className="hover:bg-gray-50">
                       <td className="px-4 py-2.5 font-medium text-gray-900">{m.name}</td>
                       <td className="px-4 py-2.5 text-right font-mono text-gray-800">
-                        {m.total.toFixed(2)}
+                        {safeTotal.toFixed(2)}
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono text-gray-600">
-                        {m.target.toFixed(2)}
+                        {safeTarget.toFixed(2)}
                       </td>
                       <td className="px-4 py-2.5 text-right">
                         <span
@@ -401,7 +417,7 @@ export function WorkTeamPage() {
                         </span>
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono text-gray-700">
-                        {m.gap.toFixed(2)}
+                        {safeGap.toFixed(2)}
                       </td>
                       <td className="max-w-xs truncate px-4 py-2.5 text-[11px] text-gray-500" title={sprintTxt}>
                         {sprintTxt || "-"}

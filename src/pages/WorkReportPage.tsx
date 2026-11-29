@@ -28,7 +28,7 @@ import { api, wtCall } from "../lib/api";
 import { msToYmd } from "../lib/date";
 import { formatRelativeElapsed } from "../lib/lunar";
 import type { TaskSyncItem } from "../lib/types";
-import { fmtTpl, nowDateTimeStr, sendWechat, ymdToLocalMs } from "../lib/wtx";
+import { fmtTpl, getConst, nowDateTimeStr, sendWechat, ymdToLocalMs } from "../lib/wtx";
 import { useAppStore } from "../store/appStore";
 import {
   useWorkQueryCacheStore,
@@ -47,9 +47,13 @@ interface SprintItem {
 }
 
 const MIN_DECLARED_RATIO = 0.65;
-const HOURS_PER_DAY = 7;
+const DEFAULT_HOURS_PER_DAY = 7;
 
-function calcDeclaredRatio(declared: number, required: number) {
+function calcDeclaredRatio(
+  declared: number,
+  required: number,
+  hoursPerDay = DEFAULT_HOURS_PER_DAY,
+) {
   if (!(required > 0)) {
     return {
       ratio: null as number | null,
@@ -62,7 +66,7 @@ function calcDeclaredRatio(declared: number, required: number) {
   }
   const ratio = declared / required;
   const minNeededDays = Math.max(0, required * MIN_DECLARED_RATIO - declared);
-  const exactNeededHours = minNeededDays * HOURS_PER_DAY;
+  const exactNeededHours = minNeededDays * hoursPerDay;
   const minNeededHours =
     exactNeededHours > 0 ? Math.ceil((exactNeededHours + 1e-9) * 10) / 10 : 0;
   return {
@@ -116,6 +120,15 @@ export function WorkReportPage() {
   const roleName = report.roleName || settings?.worktime.role_name || "开发";
 
   const [searching, setSearching] = useState(false);
+  const [hoursPerDay, setHoursPerDay] = useState(DEFAULT_HOURS_PER_DAY);
+
+  useEffect(() => {
+    getConst<number>("TIME_WORK")
+      .then((v) => {
+        if (typeof v === "number" && v > 0) setHoursPerDay(v);
+      })
+      .catch(() => {});
+  }, []);
   const [generating, setGenerating] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -268,7 +281,7 @@ export function WorkReportPage() {
       });
       toast.success(`工时查询完成，共 ${list.length} 张卡片`);
       const lowInfos = list
-        .map((r) => calcDeclaredRatio(Number(r.declared || 0), Number(r.required || 0)))
+        .map((r) => calcDeclaredRatio(Number(r.declared || 0), Number(r.required || 0), hoursPerDay))
         .filter((info) => info.isLow);
       if (lowInfos.length > 0) {
         const lowHours = lowInfos.reduce((acc, info) => acc + info.minNeededHours, 0);
@@ -506,13 +519,13 @@ export function WorkReportPage() {
   const totalDeclared = checkRows.reduce((acc, r) => acc + Number(r.declared || 0), 0);
   const totalRequired = checkRows.reduce((acc, r) => acc + Number(r.required || 0), 0);
   const totalGap = checkRows.reduce((acc, r) => acc + Number(r.gap || 0), 0);
-  const totalRatioInfo = calcDeclaredRatio(totalDeclared, totalRequired);
+  const totalRatioInfo = calcDeclaredRatio(totalDeclared, totalRequired, hoursPerDay);
   const lowRatioRows = checkRows.filter(
-    (r) => calcDeclaredRatio(Number(r.declared || 0), Number(r.required || 0)).isLow,
+    (r) => calcDeclaredRatio(Number(r.declared || 0), Number(r.required || 0), hoursPerDay).isLow,
   );
   const totalLowCardsNeedHours = lowRatioRows.reduce(
     (acc, r) =>
-      acc + calcDeclaredRatio(Number(r.declared || 0), Number(r.required || 0)).minNeededHours,
+      acc + calcDeclaredRatio(Number(r.declared || 0), Number(r.required || 0), hoursPerDay).minNeededHours,
     0,
   );
   const totalPlanHours = planRows.reduce((acc, r) => acc + Number(r.hours || 0), 0);
@@ -549,7 +562,7 @@ export function WorkReportPage() {
             <span className="text-gray-500">
               总差额{" "}
               <strong className={totalGap > 0 ? "text-amber-600" : "text-gray-700"}>
-                {totalGap.toFixed(1)}d ({(totalGap * HOURS_PER_DAY).toFixed(1)}h)
+                {totalGap.toFixed(1)}d ({(totalGap * hoursPerDay).toFixed(1)}h)
               </strong>
             </span>
             <span className="text-gray-300">|</span>
@@ -870,9 +883,9 @@ export function WorkReportPage() {
                   const declaredNum = Number(row.declared ?? 0);
                   const requiredNum = Number(row.required ?? 0);
                   const gapNum = Number(row.gap ?? 0);
-                  const fullGapHours = Math.max(0, gapNum) * HOURS_PER_DAY;
+                  const fullGapHours = Math.max(0, gapNum) * hoursPerDay;
                   const hasGap = gapNum > 0;
-                  const ratioInfo = calcDeclaredRatio(declaredNum, requiredNum);
+                  const ratioInfo = calcDeclaredRatio(declaredNum, requiredNum, hoursPerDay);
                   return (
                     <tr
                       key={row.card_id}
@@ -1258,7 +1271,10 @@ export function WorkReportPage() {
       {/* 单行右键菜单 */}
       {ctxMenu && (
         <div
-          style={{ top: ctxMenu.y, left: ctxMenu.x }}
+          style={{
+            top: Math.max(8, Math.min(ctxMenu.y, (typeof window !== "undefined" ? window.innerHeight : 800) - 290)),
+            left: Math.max(8, Math.min(ctxMenu.x, (typeof window !== "undefined" ? window.innerWidth : 1200) - 210)),
+          }}
           className="fixed z-50 w-48 rounded-xl border border-gray-200 bg-white py-1.5 text-xs shadow-lg"
         >
           <button

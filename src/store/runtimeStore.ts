@@ -1,8 +1,13 @@
 import { toast } from "sonner";
 import { create } from "zustand";
-import { wtCall } from "../lib/api";
+import { api, wtCall } from "../lib/api";
 import { monthRangeYmd, todayYmd, weekRangeYmd } from "../lib/date";
-import type { LogEntry, WhoamiResult } from "../lib/types";
+import type {
+  AttendanceConfig,
+  AttendanceYearSnapshot,
+  LogEntry,
+  WhoamiResult,
+} from "../lib/types";
 import { getConst } from "../lib/wtx";
 
 const MAX_LOGS = 800;
@@ -179,6 +184,7 @@ interface FocusState {
   focusTitle: string;
   focusSecondsLeft: number;
   focusTotalSeconds: number;
+  focusEndAtMs: number | null;
   focusRunning: boolean;
   breakReminderMins: BreakReminderMins;
   breakDurationMins: number;
@@ -190,6 +196,8 @@ interface FocusState {
   breakActive: boolean;
   breakSecondsLeft: number;
   breakTotalSeconds: number;
+  breakEndAtMs: number | null;
+  breakStatsDate: string;
   breakCompletedToday: number;
 
   startFocus: (todoId: string | null, title: string, minutes?: number) => void;
@@ -217,6 +225,7 @@ export const useFocusStore = create<FocusState>((set, get) => ({
   focusTitle: "",
   focusSecondsLeft: 0,
   focusTotalSeconds: 1500,
+  focusEndAtMs: null,
   focusRunning: false,
   breakReminderMins: initBreakCfg.breakReminderMins,
   breakDurationMins: initBreakCfg.breakDurationMins,
@@ -231,6 +240,8 @@ export const useFocusStore = create<FocusState>((set, get) => ({
   breakActive: false,
   breakSecondsLeft: 0,
   breakTotalSeconds: initBreakCfg.breakDurationMins * 60,
+  breakEndAtMs: null,
+  breakStatsDate: todayYmd(),
   breakCompletedToday: initCompletedToday,
 
   startFocus: (todoId, title, minutes = 25) => {
@@ -240,15 +251,31 @@ export const useFocusStore = create<FocusState>((set, get) => ({
       focusTitle: title,
       focusSecondsLeft: total,
       focusTotalSeconds: total,
+      focusEndAtMs: Date.now() + total * 1000,
       focusRunning: true,
     });
   },
 
-  pauseFocus: () => set({ focusRunning: false }),
+  pauseFocus: () => {
+    const s = get();
+    const remain =
+      s.focusRunning && s.focusEndAtMs
+        ? Math.max(0, Math.ceil((s.focusEndAtMs - Date.now()) / 1000))
+        : s.focusSecondsLeft;
+    set({
+      focusRunning: false,
+      focusSecondsLeft: remain,
+      focusEndAtMs: null,
+    });
+  },
 
   resumeFocus: () => {
-    if (get().focusSecondsLeft > 0 && get().focusTitle) {
-      set({ focusRunning: true });
+    const s = get();
+    if (s.focusSecondsLeft > 0 && s.focusTitle) {
+      set({
+        focusRunning: true,
+        focusEndAtMs: Date.now() + s.focusSecondsLeft * 1000,
+      });
     }
   },
 
@@ -257,17 +284,23 @@ export const useFocusStore = create<FocusState>((set, get) => ({
       focusTodoId: null,
       focusTitle: "",
       focusSecondsLeft: 0,
+      focusEndAtMs: null,
       focusRunning: false,
     }),
 
   tickFocus: () => {
     const s = get();
     if (!s.focusRunning) return false;
-    if (s.focusSecondsLeft <= 1) {
-      set({ focusSecondsLeft: 0, focusRunning: false });
+    const remain = s.focusEndAtMs
+      ? Math.max(0, Math.ceil((s.focusEndAtMs - Date.now()) / 1000))
+      : Math.max(0, s.focusSecondsLeft - 1);
+    if (remain <= 0) {
+      set({ focusSecondsLeft: 0, focusEndAtMs: null, focusRunning: false });
       return true;
     }
-    set({ focusSecondsLeft: s.focusSecondsLeft - 1 });
+    if (remain !== s.focusSecondsLeft) {
+      set({ focusSecondsLeft: remain });
+    }
     return false;
   },
 
@@ -348,10 +381,15 @@ export const useFocusStore = create<FocusState>((set, get) => ({
       typeof customSeconds === "number" && customSeconds > 0
         ? Math.round(customSeconds)
         : clampDurationMins(s.breakDurationMins) * 60;
+    const today = todayYmd();
     set({
       breakActive: true,
       breakSecondsLeft: total,
       breakTotalSeconds: total,
+      breakEndAtMs: Date.now() + total * 1000,
+      ...(s.breakStatsDate !== today
+        ? { breakStatsDate: today, breakCompletedToday: 0 }
+        : {}),
     });
   },
 
@@ -360,6 +398,7 @@ export const useFocusStore = create<FocusState>((set, get) => ({
     set({
       breakActive: false,
       breakSecondsLeft: 0,
+      breakEndAtMs: null,
       breakPaused: false,
       breakPausedRemainMs: 0,
       breakNextDueAt: Date.now() + safeMins * 60_000,
@@ -368,7 +407,8 @@ export const useFocusStore = create<FocusState>((set, get) => ({
 
   finishBreak: (completed) => {
     const s = get();
-    let nextCompleted = s.breakCompletedToday;
+    const today = todayYmd();
+    let nextCompleted = s.breakStatsDate === today ? s.breakCompletedToday : 0;
     if (completed) {
       nextCompleted += 1;
       saveBreakCompletedToday(nextCompleted);
@@ -376,8 +416,10 @@ export const useFocusStore = create<FocusState>((set, get) => ({
     set({
       breakActive: false,
       breakSecondsLeft: 0,
+      breakEndAtMs: null,
       breakPaused: false,
       breakPausedRemainMs: 0,
+      breakStatsDate: today,
       breakCompletedToday: nextCompleted,
       breakNextDueAt:
         s.breakReminderMins > 0 ? Date.now() + s.breakReminderMins * 60_000 : null,
@@ -386,9 +428,17 @@ export const useFocusStore = create<FocusState>((set, get) => ({
 
   tickBreak: () => {
     const s = get();
+    const today = todayYmd();
+    if (s.breakStatsDate !== today) {
+      set({ breakStatsDate: today, breakCompletedToday: 0 });
+    }
     if (!s.breakActive || s.breakSecondsLeft <= 0) return false;
-    const next = s.breakSecondsLeft - 1;
-    set({ breakSecondsLeft: next });
+    const next = s.breakEndAtMs
+      ? Math.max(0, Math.ceil((s.breakEndAtMs - Date.now()) / 1000))
+      : Math.max(0, s.breakSecondsLeft - 1);
+    if (next !== s.breakSecondsLeft) {
+      set({ breakSecondsLeft: next });
+    }
     return next === 0;
   },
 }));
@@ -903,4 +953,94 @@ export const useWorkQueryCacheStore = create<WorkQueryCacheState>((set, get) => 
         endDate: state.miss.endDate,
       },
     })),
+}));
+
+interface AttendanceStoreState {
+  config: AttendanceConfig | null;
+  snapshot: AttendanceYearSnapshot | null;
+  loading: boolean;
+  loginPending: boolean;
+  initialized: boolean;
+  bootstrapAttendance: () => Promise<void>;
+  refreshAttendance: (
+    year?: number,
+    jobNumber?: number,
+    silent?: boolean,
+  ) => Promise<AttendanceYearSnapshot | null>;
+  saveAttendanceConfig: (next: AttendanceConfig) => Promise<AttendanceConfig>;
+  setAttendanceSnapshot: (snap: AttendanceYearSnapshot | null) => void;
+  setAttendanceConfig: (cfg: AttendanceConfig) => void;
+  setLoginPending: (v: boolean) => void;
+}
+
+export const useAttendanceStore = create<AttendanceStoreState>((set, get) => ({
+  config: null,
+  snapshot: null,
+  loading: false,
+  loginPending: false,
+  initialized: false,
+
+  bootstrapAttendance: async () => {
+    try {
+      const cfg = await api.getAttendanceConfig();
+      set({
+        config: cfg,
+        snapshot: cfg.cachedSnapshot ?? null,
+        initialized: true,
+      });
+      if (cfg.enabled && cfg.jobNumber > 0 && cfg.xToken.trim()) {
+        void get()
+          .refreshAttendance(undefined, undefined, true)
+          .catch(() => {});
+      }
+    } catch {
+      set({ initialized: true });
+    }
+  },
+
+  refreshAttendance: async (year, jobNumber, silent = false) => {
+    set({ loading: true });
+    try {
+      const snap = await api.queryAttendance(year, jobNumber);
+      let nextCfg = get().config;
+      try {
+        nextCfg = await api.getAttendanceConfig();
+      } catch {
+        // Ignore secondary config reload error
+      }
+      set({
+        snapshot: snap,
+        ...(nextCfg ? { config: nextCfg } : {}),
+        loading: false,
+      });
+      return snap;
+    } catch (err) {
+      try {
+        const nextCfg = await api.getAttendanceConfig();
+        set({ config: nextCfg });
+      } catch {
+        // Ignore
+      }
+      set({ loading: false });
+      if (!silent) {
+        throw err;
+      }
+      return null;
+    }
+  },
+
+  saveAttendanceConfig: async (next) => {
+    const saved = await api.saveAttendanceConfig(next);
+    set((s) => ({
+      config: saved,
+      snapshot: saved.cachedSnapshot !== undefined ? saved.cachedSnapshot ?? null : s.snapshot,
+    }));
+    return saved;
+  },
+
+  setAttendanceSnapshot: (snapshot) => set({ snapshot }),
+
+  setAttendanceConfig: (config) => set({ config }),
+
+  setLoginPending: (loginPending) => set({ loginPending }),
 }));

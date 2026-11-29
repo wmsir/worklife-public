@@ -12,7 +12,11 @@ export function todayYmd(): string {
 }
 
 export function isValidYmd(ymd: string | null | undefined): ymd is string {
-  return typeof ymd === "string" && /^\d{4}-\d{2}-\d{2}$/.test(ymd);
+  if (typeof ymd !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return false;
+  const [y, m, d] = ymd.split("-").map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
 }
 
 export function addDaysYmd(ymd: string, delta: number): string {
@@ -342,12 +346,16 @@ export function parseQuickTodo(raw: string): {
   };
 
   let cleaned = raw
-    .replace(/@(\d{4}-\d{2}-\d{2})/g, (_, dStr: string) => {
+    .replace(/@(\d{4}-\d{2}-\d{2})/g, (full, dStr: string) => {
+      if (!isValidYmd(dStr)) return full;
       date = dStr;
       return "";
     })
-    .replace(/@(\d{1,2}:\d{2})/g, (_, t: string) => {
+    .replace(/@(\d{1,2}:\d{2})/g, (full, t: string) => {
       const [h, m] = t.split(":");
+      const hh = Number(h);
+      const mm = Number(m);
+      if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return full;
       time = `${h.padStart(2, "0")}:${m}`;
       return "";
     })

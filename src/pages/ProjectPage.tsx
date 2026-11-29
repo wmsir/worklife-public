@@ -287,6 +287,13 @@ export function ProjectPage() {
   };
 
   const handleClearDone = async () => {
+    const ok = await confirmDialog({
+      title: `清理「${project.name}」的已完成待办？`,
+      description: "将永久删除当前项目及其子项目下所有已完成的待办记录。",
+      confirmText: "确认清理",
+      tone: "danger",
+    });
+    if (!ok) return;
     try {
       const removed = await clearDoneTodos(project.id);
       if (removed === 0) {

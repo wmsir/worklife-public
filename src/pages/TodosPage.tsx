@@ -1,7 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
   CalendarArrowUp,
+  Check,
   Inbox,
   Kanban,
   List,
@@ -13,6 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { DateBadge } from "../components/DateBadge";
 import { TodoEditModal } from "../components/TodoEditModal";
 import { TodoRow } from "../components/TodoRow";
@@ -52,14 +55,22 @@ export function TodosPage() {
     })),
   );
   const startFocus = useFocusStore((s) => s.startFocus);
+  const [searchParams] = useSearchParams();
 
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [viewMode, setViewMode] = useState<"list" | "board">("list");
   const [projectId, setProjectId] = useState<string>("all");
   const [tagFilter, setTagFilter] = useState<string>("all");
-  const [keyword, setKeyword] = useState("");
+  const [keyword, setKeyword] = useState(() => searchParams.get("q") || "");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [quickInput, setQuickInput] = useState("");
+
+  useEffect(() => {
+    const qParam = searchParams.get("q");
+    if (qParam !== null) {
+      setKeyword(qParam);
+    }
+  }, [searchParams]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTodo, setEditingTodo] = useState<Todo | null>(null);
 
@@ -201,6 +212,16 @@ export function TodosPage() {
   };
 
   const handleClearDone = async () => {
+    const ok = await confirmDialog({
+      title: "清理已完成待办？",
+      description:
+        projectId === "all"
+          ? "将永久移除全部项目下所有已完成的待办记录。"
+          : "将永久移除当前所选项目（含子项目）下的已完成待办记录。",
+      confirmText: "确认清理",
+      tone: "danger",
+    });
+    if (!ok) return;
     try {
       const n = await clearDoneTodos(projectId === "all" ? null : projectId);
       if (n === 0) {
@@ -484,7 +505,11 @@ export function TodosPage() {
               { p: 3 as const, label: "!3 低优先级 · 随时处理", headerCls: "text-gray-700 bg-gray-100 border-gray-200" },
             ]
           ).map((col) => {
-            const items = filtered.filter((t) => !t.done && t.priority === col.p);
+            const items = filtered.filter((t) =>
+              filterMode === "done"
+                ? t.done && t.priority === col.p
+                : !t.done && t.priority === col.p,
+            );
             return (
               <div
                 key={col.p}
@@ -505,20 +530,41 @@ export function TodosPage() {
                       return (
                         <div
                           key={td.id}
-                          className="rounded-xl border border-gray-100 bg-gray-50/50 p-3 text-xs hover:border-gray-200"
+                          onClick={() => {
+                            setEditingTodo(td);
+                            setModalOpen(true);
+                          }}
+                          className="cursor-pointer rounded-xl border border-gray-100 bg-gray-50/50 p-3 text-xs hover:border-blue-200 hover:bg-blue-50/20"
                         >
                           <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2 min-w-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleToggle(td.id);
+                                }}
+                                title={td.done ? "标为未完成" : "标为完成"}
+                                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                                  td.done
+                                    ? "border-blue-600 bg-blue-600 text-white"
+                                    : "border-gray-300 bg-white hover:border-blue-500"
+                                }`}
+                              >
+                                {td.done && <Check className="h-3 w-3" />}
+                              </button>
+                              <span
+                                className={`font-medium ${
+                                  td.done ? "text-gray-400 line-through" : "text-gray-900"
+                                }`}
+                              >
+                                {td.title}
+                              </span>
+                            </div>
                             <button
                               type="button"
-                              onClick={() => handleToggle(td.id)}
-                              className="text-left font-medium text-gray-900 hover:text-blue-600"
-                              title="点击标为完成"
-                            >
-                              {td.title}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 startFocus(td.id, td.title, 25);
                                 toast.success(`开始 25 分钟专注：${td.title}`);
                               }}
@@ -533,8 +579,8 @@ export function TodosPage() {
                               <DateBadge date={td.date} done={td.done} showWeekday showIcon={false} />
                               {proj && <span className="text-slate-400">{proj.name}</span>}
                             </span>
-                            <div className="flex items-center gap-1.5">
-                              {td.date !== today && (
+                            <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                              {td.date !== today && !td.done && (
                                 <button
                                   type="button"
                                   onClick={() =>

@@ -67,6 +67,8 @@ interface BatchMemberResult {
   status: "pending" | "running" | "done" | "error";
   missCount: number;
   selected: boolean;
+  startDate?: string;
+  endDate?: string;
   dailyMap?: Record<string, number>;
   underMap?: Record<string, number>;
   dayInfoMap?: Record<string, DayInfo>;
@@ -401,12 +403,16 @@ export function WorkMissPage() {
 
     abortBatchRef.current = false;
     setBatchRunning(true);
+    const batchStart = startDate;
+    const batchEnd = endDate;
     const initial: BatchMemberResult[] = memberList.map((m) => ({
       name: m.name,
       erp: m.erp,
       status: "pending",
       missCount: 0,
       selected: false,
+      startDate: batchStart,
+      endDate: batchEnd,
     }));
     setBatchResults(initial);
 
@@ -489,8 +495,8 @@ export function WorkMissPage() {
         const content = fmtTpl(tpl, {
           user_name: t.name,
           user_erp: t.erp,
-          start_date: startDate,
-          end_date: endDate,
+          start_date: t.startDate || startDate,
+          end_date: t.endDate || endDate,
           miss_count: String(t.missCount),
           miss_details: buildMissDetails(t.underMap!, t.dayInfoMap!),
           time: nowDateTimeStr(),
@@ -1108,7 +1114,7 @@ export function WorkMissPage() {
                 <CalendarDays className="h-4 w-4 text-blue-600" />
                 <span>{batchCalendarRow.name} 的报工日历</span>
                 <span className="font-mono text-xs text-gray-400">
-                  {startDate} ~ {endDate}
+                  {batchCalendarRow.startDate || startDate} ~ {batchCalendarRow.endDate || endDate}
                 </span>
               </div>
               <button
@@ -1124,8 +1130,8 @@ export function WorkMissPage() {
               underMap={batchCalendarRow.underMap || {}}
               dayInfoMap={batchCalendarRow.dayInfoMap || {}}
               timeWork={timeWork}
-              startDate={startDate}
-              endDate={endDate}
+              startDate={batchCalendarRow.startDate || startDate}
+              endDate={batchCalendarRow.endDate || endDate}
               personName={batchCalendarRow.name}
             />
           </div>

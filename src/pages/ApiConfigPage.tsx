@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   Activity,
@@ -25,7 +25,9 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { api } from "../lib/api";
+import { clearConstCache, clearMembersCache } from "../lib/wtx";
 import type {
   ApiConfig,
   ApiEndpointRule,
@@ -85,6 +87,28 @@ function normalizeParamSpec(raw: Partial<ApiParamSpec>): ApiParamSpec {
     required: Boolean(raw.required),
     description: typeof raw.description === "string" ? raw.description : "",
     linkedRule: typeof raw.linkedRule === "string" ? raw.linkedRule : "",
+  };
+}
+
+function normalizeEndpoint(raw: unknown): ApiEndpointRule {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const str = (v: unknown, fallback = "") =>
+    typeof v === "string" ? v : v === null || v === undefined ? fallback : String(v);
+  return {
+    key: str(obj.key),
+    group: str(obj.group, "hours") || "hours",
+    name: str(obj.name),
+    method: (str(obj.method, "GET") || "GET").toUpperCase(),
+    pathTemplate: str(obj.pathTemplate),
+    description: str(obj.description),
+    queryParamsDoc: str(obj.queryParamsDoc),
+    bodyParamsDoc: str(obj.bodyParamsDoc),
+    placeholders: Array.isArray(obj.placeholders)
+      ? obj.placeholders.map((p) => str(p)).filter(Boolean)
+      : [],
+    params: Array.isArray(obj.params)
+      ? obj.params.map((p) => normalizeParamSpec((p ?? {}) as Partial<ApiParamSpec>))
+      : [],
   };
 }
 
@@ -403,10 +427,15 @@ export function ApiConfigPage() {
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<ProbeResult | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const [jsonModalOpen, setJsonModalOpen] = useState(false);
   const [jsonText, setJsonText] = useState("");
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+
+  const [spaceIdInput, setSpaceIdInput] = useState("");
+  const [nudgeIntervalInput, setNudgeIntervalInput] = useState("");
+  const [triggerStatusesInput, setTriggerStatusesInput] = useState("");
 
   // Add-row temporary inputs for mapping tables
   const [newRevName, setNewRevName] = useState("");
@@ -446,6 +475,48 @@ export function ApiConfigPage() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!jsonModalOpen && !resetConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setJsonModalOpen(false);
+        setResetConfirmOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [jsonModalOpen, resetConfirmOpen]);
+
+  const draftSpaceId = draft?.spaceId;
+  const draftNudgeSecs = draft?.rules.keepAliveMouseNudgeIntervalSecs;
+  const draftTriggerStatuses = draft?.rules.planDateTriggerStatuses;
+
+  useEffect(() => {
+    if (draftSpaceId !== undefined) {
+      setSpaceIdInput(String(draftSpaceId));
+    }
+  }, [draftSpaceId]);
+
+  useEffect(() => {
+    if (draftNudgeSecs !== undefined || draftSpaceId !== undefined) {
+      setNudgeIntervalInput(String(draftNudgeSecs ?? 1200));
+    }
+  }, [draftNudgeSecs, draftSpaceId]);
+
+  useEffect(() => {
+    if (draftTriggerStatuses !== undefined || draftSpaceId !== undefined) {
+      setTriggerStatusesInput((draftTriggerStatuses ?? []).join(", "));
+    }
+  }, [draftTriggerStatuses, draftSpaceId]);
 
   const hasUnsaved = useMemo(() => {
     if (!draft || !savedCfg) return false;
@@ -593,6 +664,24 @@ export function ApiConfigPage() {
         ),
       };
     });
+    setSecretVisibility((prev) => {
+      const prefix = `${epKey}:`;
+      let changed = false;
+      const next: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!k.startsWith(prefix)) {
+          next[k] = v;
+          continue;
+        }
+        changed = true;
+        const oldIdx = Number(k.slice(prefix.length));
+        if (Number.isInteger(oldIdx)) {
+          if (oldIdx < paramIdx) next[k] = v;
+          else if (oldIdx > paramIdx) next[`${prefix}${oldIdx - 1}`] = v;
+        }
+      }
+      return changed ? next : prev;
+    });
   };
 
   const resetSingleParam = (epKey: string, paramIdx: number) => {
@@ -649,10 +738,11 @@ export function ApiConfigPage() {
   const handleProbe = async () => {
     setProbing(true);
     try {
-      const res = await api.probeDevopsConnection(
-        loginUrlPreview,
-        draft.rules.connectCheckTimeoutMs || 2500,
+      const timeoutMs = Math.max(
+        100,
+        Math.round(Number(draft.rules.connectCheckTimeoutMs) || 2500),
       );
+      const res = await api.probeDevopsConnection(loginUrlPreview, timeoutMs);
       setProbeResult(res);
       if (res.reachable) {
         toast.success(res.message);
@@ -667,9 +757,46 @@ export function ApiConfigPage() {
   };
 
   const handleSave = async () => {
+    const parsedSpaceId = Number(spaceIdInput.trim());
+    const finalSpaceId =
+      Number.isFinite(parsedSpaceId) && parsedSpaceId > 0
+        ? Math.round(parsedSpaceId)
+        : draft.spaceId;
+
+    const currentNudge = draft.rules.keepAliveMouseNudgeIntervalSecs ?? 0;
+    let finalNudge = currentNudge;
+    if (currentNudge > 0) {
+      const parsedNudge = Number(nudgeIntervalInput.trim());
+      if (Number.isFinite(parsedNudge) && parsedNudge > 0) {
+        finalNudge = Math.max(30, Math.min(7200, Math.round(parsedNudge)));
+      }
+    }
+
+    const parsedStatuses = triggerStatusesInput
+      .split(/[,，\s]+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n) && n > 0)
+      .map((n) => Math.round(n));
+
+    const payload: ApiConfig = {
+      ...draft,
+      spaceId: finalSpaceId,
+      rules: {
+        ...draft.rules,
+        connectCheckTimeoutMs: Math.max(
+          100,
+          Math.round(Number(draft.rules.connectCheckTimeoutMs) || 2500),
+        ),
+        keepAliveMouseNudgeIntervalSecs: finalNudge,
+        planDateTriggerStatuses: parsedStatuses,
+      },
+    };
+
     setSaving(true);
     try {
-      const saved = await api.saveApiConfig(draft);
+      const saved = await api.saveApiConfig(payload);
+      clearConstCache();
+      clearMembersCache();
       setSavedCfg(saved);
       setDraft(cloneCfg(saved));
       await refreshSettings();
@@ -685,6 +812,9 @@ export function ApiConfigPage() {
     setSaving(true);
     try {
       const reset = await api.resetApiConfig();
+      clearConstCache();
+      clearMembersCache();
+      setSecretVisibility({});
       setSavedCfg(reset);
       setDraft(cloneCfg(reset));
       setResetConfirmOpen(false);
@@ -703,8 +833,12 @@ export function ApiConfigPage() {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       toast.success(`已复制${label}`);
-      setTimeout(() => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
         setCopiedKey((prev) => (prev === key ? null : prev));
+        copyTimerRef.current = null;
       }, 1500);
     } catch {
       toast.error("复制失败");
@@ -732,37 +866,57 @@ export function ApiConfigPage() {
     }
   };
 
-  const handleApplyJsonImport = () => {
+  const handleApplyJsonImport = async () => {
     try {
       const parsed = JSON.parse(jsonText) as Partial<ApiConfig>;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error("JSON 顶层必须是对象");
       }
-      if (!parsed.ip || typeof parsed.ip !== "string") {
+      if (!parsed.ip || typeof parsed.ip !== "string" || !parsed.ip.trim()) {
         throw new Error("缺少有效的 ip 字段");
       }
+      const nextSpaceId = Number(parsed.spaceId);
       const next: ApiConfig = {
-        scheme: parsed.scheme || draft.scheme,
-        ip: parsed.ip,
-        port: parsed.port ?? draft.port,
-        loginPath: parsed.loginPath || draft.loginPath,
-        spaceId: Number(parsed.spaceId) > 0 ? Number(parsed.spaceId) : draft.spaceId,
+        scheme:
+          typeof parsed.scheme === "string" && parsed.scheme.trim()
+            ? parsed.scheme.trim()
+            : draft.scheme,
+        ip: parsed.ip.trim(),
+        port:
+          parsed.port !== undefined && parsed.port !== null
+            ? String(parsed.port)
+            : draft.port,
+        loginPath:
+          typeof parsed.loginPath === "string" && parsed.loginPath.trim()
+            ? parsed.loginPath
+            : draft.loginPath,
+        spaceId:
+          Number.isFinite(nextSpaceId) && nextSpaceId > 0
+            ? Math.round(nextSpaceId)
+            : draft.spaceId,
         endpoints: Array.isArray(parsed.endpoints)
-          ? parsed.endpoints.map((ep) => ({
-              ...ep,
-              placeholders: Array.isArray(ep.placeholders) ? ep.placeholders : [],
-              params: Array.isArray(ep.params)
-                ? ep.params.map((raw) => normalizeParamSpec(raw))
-                : [],
-            }))
+          ? parsed.endpoints.map((ep) => normalizeEndpoint(ep))
           : draft.endpoints,
         rules:
-          parsed.rules && typeof parsed.rules === "object"
+          parsed.rules && typeof parsed.rules === "object" && !Array.isArray(parsed.rules)
             ? { ...draft.rules, ...parsed.rules }
             : draft.rules,
-        updatedAt: parsed.updatedAt || draft.updatedAt,
+        updatedAt:
+          typeof parsed.updatedAt === "string" ? parsed.updatedAt : draft.updatedAt,
       };
+      if (hasUnsaved) {
+        const ok = await confirmDialog({
+          title: "覆盖未保存的更改",
+          description:
+            "当前接口配置有尚未保存的修改，导入 JSON 将覆盖这些修改，确定继续吗？",
+          confirmText: "确认覆盖",
+          cancelText: "取消",
+          tone: "warning",
+        });
+        if (!ok) return;
+      }
       setDraft(next);
+      setSecretVisibility({});
       setJsonModalOpen(false);
       toast.success("JSON 配置已导入草稿区（请确认后点击「保存并立即生效」）");
     } catch (e) {
@@ -908,10 +1062,23 @@ export function ApiConfigPage() {
             <input
               type="number"
               min={1}
-              value={draft.spaceId}
-              onChange={(e) =>
-                setDraft({ ...draft, spaceId: Number(e.target.value) || 26 })
-              }
+              value={spaceIdInput}
+              onChange={(e) => setSpaceIdInput(e.target.value)}
+              onBlur={() => {
+                const parsed = Number(spaceIdInput.trim());
+                if (!spaceIdInput.trim() || !Number.isFinite(parsed) || parsed < 1) {
+                  setSpaceIdInput(String(draft.spaceId));
+                  return;
+                }
+                const nextId = Math.round(parsed);
+                setSpaceIdInput(String(nextId));
+                if (nextId !== draft.spaceId) {
+                  setDraft((prev) => (prev ? { ...prev, spaceId: nextId } : prev));
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+              }}
               className="mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 font-mono text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
             />
           </label>
@@ -1115,7 +1282,7 @@ export function ApiConfigPage() {
                 const bodyPreview = previewEndpointBody(draft, ep);
                 const headerParams = params.filter((p) => p.enabled && p.location === "header");
                 const methodCls =
-                  METHOD_BADGE[ep.method.toUpperCase()] ?? METHOD_BADGE.GET;
+                  METHOD_BADGE[(ep.method || "GET").toUpperCase()] ?? METHOD_BADGE.GET;
 
                 const locCounts: Record<string, number> = {};
                 for (const p of params) {
@@ -1698,15 +1865,22 @@ export function ApiConfigPage() {
                           min={30}
                           max={7200}
                           step={60}
-                          value={draft.rules.keepAliveMouseNudgeIntervalSecs ?? 1200}
-                          onChange={(e) => {
-                            const n = Number(e.target.value);
-                            if (Number.isFinite(n)) {
-                              updateRule(
-                                "keepAliveMouseNudgeIntervalSecs",
-                                Math.max(30, Math.min(7200, Math.round(n))),
+                          value={nudgeIntervalInput}
+                          onChange={(e) => setNudgeIntervalInput(e.target.value)}
+                          onBlur={() => {
+                            const n = Number(nudgeIntervalInput.trim());
+                            if (!nudgeIntervalInput.trim() || !Number.isFinite(n)) {
+                              setNudgeIntervalInput(
+                                String(draft.rules.keepAliveMouseNudgeIntervalSecs ?? 1200),
                               );
+                              return;
                             }
+                            const clamped = Math.max(30, Math.min(7200, Math.round(n)));
+                            setNudgeIntervalInput(String(clamped));
+                            updateRule("keepAliveMouseNudgeIntervalSecs", clamped);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
                           }}
                           className="w-20 rounded-md border border-gray-300 bg-white px-2 py-0.5 text-xs font-mono text-gray-800 focus:border-blue-500 focus:outline-none"
                         />
@@ -1904,13 +2078,19 @@ export function ApiConfigPage() {
                 </span>
                 <input
                   type="text"
-                  value={(draft.rules.planDateTriggerStatuses ?? []).join(", ")}
-                  onChange={(e) => {
-                    const nums = e.target.value
+                  value={triggerStatusesInput}
+                  onChange={(e) => setTriggerStatusesInput(e.target.value)}
+                  onBlur={() => {
+                    const nums = triggerStatusesInput
                       .split(/[,，\s]+/)
                       .map((s) => Number(s.trim()))
-                      .filter((n) => Number.isFinite(n) && n > 0);
+                      .filter((n) => Number.isFinite(n) && n > 0)
+                      .map((n) => Math.round(n));
                     updateRule("planDateTriggerStatuses", nums);
+                    setTriggerStatusesInput(nums.join(", "));
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
                   }}
                   className="mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 font-mono text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
                 />
@@ -2473,7 +2653,7 @@ export function ApiConfigPage() {
               确认恢复全部默认接口与规则？
             </h3>
             <p className="mt-1.5 text-xs text-gray-500">
-              此操作将把服务器地址还原为默认 <code className="font-mono">devops.example.local:8880</code>，并重置全部 32 条接口路径模板与业务参数规则，且立即生效。
+              此操作将把服务器地址还原为默认 <code className="font-mono">devops.example.local:8880</code>，并重置全部 {draft.endpoints.length} 条接口路径模板与业务参数规则，且立即生效。
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -2514,18 +2694,42 @@ function RuleNumberField({
   step?: number;
   onChange: (val: number) => void;
 }) {
+  const safeValue = Number.isFinite(value) ? value : 0;
+  const [input, setInput] = useState(() => String(safeValue));
+
+  useEffect(() => {
+    setInput(String(safeValue));
+  }, [safeValue]);
+
+  const commit = () => {
+    const trimmed = input.trim();
+    const parsed = trimmed === "" ? NaN : Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setInput(String(safeValue));
+      return;
+    }
+    let clamped = parsed;
+    if (min !== undefined) clamped = Math.max(min, clamped);
+    if (max !== undefined) clamped = Math.min(max, clamped);
+    setInput(String(clamped));
+    if (clamped !== safeValue) {
+      onChange(clamped);
+    }
+  };
+
   return (
     <label className="block">
       <span className="text-xs font-medium text-gray-700">{label}</span>
       <input
         type="number"
-        value={Number.isFinite(value) ? value : 0}
+        value={input}
         min={min}
         max={max}
         step={step ?? 1}
-        onChange={(e) => {
-          const parsed = Number(e.target.value);
-          if (Number.isFinite(parsed)) onChange(parsed);
+        onChange={(e) => setInput(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
         }}
         className="mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 font-mono text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
       />

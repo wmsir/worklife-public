@@ -10,6 +10,7 @@ import {
   Pencil,
   Save,
   Send,
+  SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -19,6 +20,7 @@ import { useShallow } from "zustand/react/shallow";
 import { confirmDialog } from "../components/ConfirmDialog";
 import { DatePicker } from "../components/DatePicker";
 import { TencentDocPushModal } from "../components/TencentDocPushModal";
+import { WeeklyExportModal } from "../components/WeeklyExportModal";
 import { api } from "../lib/api";
 import {
   addDaysYmd,
@@ -30,7 +32,15 @@ import {
   weekRangeYmd,
 } from "../lib/date";
 import { getTaskProgress, isTaskInDateRange, isTaskPastRelease } from "../lib/taskFilter";
-import type { WeeklyReportSummary } from "../lib/types";
+import type { WeeklyExportConfig, WeeklyReportSummary } from "../lib/types";
+import {
+  BUILTIN_WEEKLY_PRESETS,
+  buildConfiguredWeeklyReport,
+  defaultWeeklyExportConfig,
+  extractTaskMdSummary,
+  getFieldLabel,
+  normalizeWeeklyExportConfig,
+} from "../lib/weeklyExport";
 import { sendWechat } from "../lib/wtx";
 import { useAppStore } from "../store/appStore";
 
@@ -44,38 +54,7 @@ function getIsoWeekKey(ymd: string): string {
   return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
 }
 
-function extractModificationSummary(mdText: string): string[] {
-  const lines = mdText.split(/\r?\n/);
-  let inSection = false;
-  const out: string[] = [];
-  for (const raw of lines) {
-    const t = raw.trim();
-    if (/^##\s+/.test(t)) {
-      inSection = /修改方案|解决方案|改动内容/.test(t);
-      continue;
-    }
-    if (!inSection) continue;
-    if (/^#{1,6}\s*/.test(t)) continue;
-    if (!t || t.startsWith("<!--") || /^[-*]\s*$/.test(t)) continue;
-    if (/^[-*_]{3,}$/.test(t) || /^\|[-\s|:]+\|$/.test(t)) continue;
-    if (/^-\s*\[\s*[xX ]?\s*\]\s*$/.test(t)) continue;
-    if (
-      /^(待填写|暂无|请填写|1\.\s*$|-\s*涉?及模块[:：]?\s*$|背景[:：]?$|目标[:：]?$|验收标准[:：]?$|按实际修改填写)/.test(
-        t,
-      )
-    ) {
-      continue;
-    }
-    const clean = t.replace(/^[-*•]\s*/, "").trim();
-    if (clean.length > 2) {
-      out.push(clean);
-      if (out.length >= 3) break;
-    }
-  }
-  return out;
-}
-
-type ReportStyle = "standard" | "standup" | "monthly";
+type ReportStyle = "standard" | "standup" | "monthly" | "configured";
 
 export function WorkWeeklyPage() {
   const { projects, todos, tasks, settings } = useAppStore(
@@ -91,6 +70,7 @@ export function WorkWeeklyPage() {
   const [startDate, setStartDate] = useState(initWeek.start);
   const [endDate, setEndDate] = useState(initWeek.end);
   const [reportKey, setReportKey] = useState(() => getIsoWeekKey(initWeek.start));
+  const [loadedKey, setLoadedKey] = useState(() => getIsoWeekKey(initWeek.start));
   const [reportStyle, setReportStyle] = useState<ReportStyle>("standard");
   const [includeTaskMd, setIncludeTaskMd] = useState(true);
   const [includePomodoro, setIncludePomodoro] = useState(true);
@@ -109,6 +89,10 @@ export function WorkWeeklyPage() {
   const [saving, setSaving] = useState(false);
   const [sendingWechat, setSendingWechat] = useState(false);
   const [tencentModalOpen, setTencentModalOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportConfig, setExportConfig] = useState<WeeklyExportConfig>(() =>
+    defaultWeeklyExportConfig(),
+  );
 
   const isDirty = content !== savedContent;
   const today = todayYmd();
@@ -187,6 +171,71 @@ export function WorkWeeklyPage() {
     [projects],
   );
 
+  const todoStats = useMemo(() => {
+    const inRange = (d?: string | null) =>
+      Boolean(d && (!startDate || d >= startDate) && (!endDate || d <= endDate));
+
+    const completedTodos = todos.filter((t) => {
+      if (!t.done || !workProjectIds.has(t.projectId)) return false;
+      const refDay = t.doneAt ? t.doneAt.slice(0, 10) : t.date;
+      return inRange(refDay);
+    });
+
+    const inProgressTodos = todos.filter(
+      (t) =>
+        !t.done &&
+        workProjectIds.has(t.projectId) &&
+        (!t.date || !endDate || t.date <= endDate),
+    );
+
+    const nextEnd = endDate ? addDaysYmd(endDate, 7) : "";
+    const nextPlanTodos = todos.filter(
+      (t) =>
+        !t.done &&
+        workProjectIds.has(t.projectId) &&
+        Boolean(t.date && (!endDate || t.date > endDate) && (!nextEnd || t.date <= nextEnd)),
+    );
+
+    const totalPomodoros = todos
+      .filter(
+        (t) =>
+          workProjectIds.has(t.projectId) &&
+          (inRange(t.date) || inRange(t.doneAt?.slice(0, 10))),
+      )
+      .reduce((acc, t) => acc + (t.pomodoros || 0), 0);
+
+    return {
+      completedTodos,
+      inProgressTodos,
+      nextPlanTodos,
+      totalPomodoros,
+    };
+  }, [todos, workProjectIds, startDate, endDate]);
+
+  useEffect(() => {
+    let active = true;
+    void api
+      .getWeeklyExportConfig()
+      .then((loaded) => {
+        if (active) setExportConfig(normalizeWeeklyExportConfig(loaded));
+      })
+      .catch(() => {
+        // ignore fallback to defaults
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const persistExportConfig = useCallback(async (next: WeeklyExportConfig) => {
+    const normalized = normalizeWeeklyExportConfig(next);
+    setExportConfig(normalized);
+    const saved = await api.saveWeeklyExportConfig(normalized);
+    const finalCfg = normalizeWeeklyExportConfig(saved);
+    setExportConfig(finalCfg);
+    return finalCfg;
+  }, []);
+
   const refreshReports = useCallback(async () => {
     try {
       const list = await api.listWeeklyReports();
@@ -209,65 +258,62 @@ export function WorkWeeklyPage() {
 
   useEffect(() => {
     void refreshReports();
-    void loadReport(reportKey);
-  }, [refreshReports, loadReport, reportKey]);
+    void loadReport(loadedKey);
+  }, [refreshReports, loadReport, loadedKey]);
 
-  const applyPreset = (preset: "thisWeek" | "lastWeek" | "thisMonth") => {
+  const applyPreset = async (preset: "thisWeek" | "lastWeek" | "thisMonth") => {
+    if (isDirty) {
+      const ok = await confirmDialog({
+        title: "切换时间预设并放弃未保存修改？",
+        description: "当前周报存在未保存内容，切换预设会载入对应周期周报。",
+        confirmText: "继续切换",
+        tone: "warning",
+      });
+      if (!ok) return;
+    }
     if (preset === "thisWeek") {
       const r = weekRangeYmd(new Date());
+      const nextKey = getIsoWeekKey(r.start);
       setStartDate(r.start);
       setEndDate(r.end);
       setReportStyle("standard");
-      setReportKey(getIsoWeekKey(r.start));
+      setReportKey(nextKey);
+      setLoadedKey(nextKey);
     } else if (preset === "lastWeek") {
       const lastWeekDate = new Date();
       lastWeekDate.setDate(lastWeekDate.getDate() - 7);
       const r = weekRangeYmd(lastWeekDate);
+      const nextKey = getIsoWeekKey(r.start);
       setStartDate(r.start);
       setEndDate(r.end);
       setReportStyle("standard");
-      setReportKey(getIsoWeekKey(r.start));
+      setReportKey(nextKey);
+      setLoadedKey(nextKey);
     } else {
       const r = monthRangeYmd(new Date());
+      const nextKey = r.start.slice(0, 7);
       setStartDate(r.start);
       setEndDate(r.end);
       setReportStyle("monthly");
-      setReportKey(r.start.slice(0, 7));
+      setReportKey(nextKey);
+      setLoadedKey(nextKey);
     }
   };
 
   const handleGenerate = async () => {
     setGenerating(true);
     try {
-      const inRange = (d?: string | null) =>
-        Boolean(d && d >= startDate && d <= endDate);
-
-      const completedTodos = todos.filter((t) => {
-        if (!t.done || !workProjectIds.has(t.projectId)) return false;
-        const refDay = t.doneAt ? t.doneAt.slice(0, 10) : t.date;
-        return inRange(refDay);
-      });
-
-      const inProgressTodos = todos.filter(
-        (t) => !t.done && workProjectIds.has(t.projectId) && (!t.date || t.date <= endDate),
-      );
-
-      const nextEnd = addDaysYmd(endDate, 7);
-      const nextPlanTodos = todos.filter(
-        (t) =>
-          !t.done &&
-          workProjectIds.has(t.projectId) &&
-          Boolean(t.date && t.date > endDate && t.date <= nextEnd),
-      );
-
+      const { completedTodos, inProgressTodos, nextPlanTodos, totalPomodoros } = todoStats;
       const matchedTasks = selectedTasks;
+      const needsMd =
+        reportStyle === "configured" ? exportConfig.fields.includes("mdSummary") : includeTaskMd;
 
       const mdSummaries = new Map<string, string[]>();
-      if (includeTaskMd && matchedTasks.length > 0) {
+      if (needsMd && matchedTasks.length > 0) {
         const readResults = await Promise.allSettled(
           matchedTasks.slice(0, 20).map(async (tk) => {
             const raw = await api.taskReadMd(tk.code);
-            return [tk.code, extractModificationSummary(raw)] as const;
+            return [tk.code, extractTaskMdSummary(raw)] as const;
           }),
         );
         for (const r of readResults) {
@@ -277,9 +323,24 @@ export function WorkWeeklyPage() {
         }
       }
 
-      const totalPomodoros = todos
-        .filter((t) => workProjectIds.has(t.projectId) && (inRange(t.date) || inRange(t.doneAt?.slice(0, 10))))
-        .reduce((acc, t) => acc + (t.pomodoros || 0), 0);
+      if (reportStyle === "configured") {
+        const out = buildConfiguredWeeklyReport({
+          config: exportConfig,
+          reportKey,
+          startDate,
+          endDate,
+          tasks: matchedTasks,
+          taskNotes: exportConfig.taskNotesByReport[reportKey] ?? {},
+          mdSummaries,
+          completedTodos,
+          inProgressTodos,
+          nextPlanTodos,
+          totalPomodoros,
+        });
+        setContent(out.text);
+        toast.success(`已按配置字段生成 ${matchedTasks.length} 个任务的周报`);
+        return;
+      }
 
       const titleHeading =
         reportStyle === "monthly"
@@ -523,9 +584,22 @@ export function WorkWeeklyPage() {
               className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs"
             >
               <option value="standard">标准研发周报（任务进展+待办+下周计划）</option>
+              <option value="configured">自定义导出字段（编号/名称/进度/问题/协助）</option>
               <option value="standup">极简站会汇报（昨日/今日/阻塞）</option>
               <option value="monthly">月度研发工作复盘</option>
             </select>
+            <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 text-[11px]">
+              <span className="min-w-0 truncate text-slate-600" title={exportConfig.fields.map(getFieldLabel).join(" / ")}>
+                字段：{exportConfig.fields.map(getFieldLabel).join(" / ")}
+              </span>
+              <button
+                type="button"
+                onClick={() => setExportModalOpen(true)}
+                className="shrink-0 font-medium text-blue-600 hover:underline"
+              >
+                配置导出
+              </button>
+            </div>
           </div>
 
           <div className="space-y-1.5 pt-1">
@@ -552,24 +626,37 @@ export function WorkWeeklyPage() {
                 当前结束日期早于今日，如需回溯历史已发版任务可取消勾选上方过滤。
               </div>
             )}
-            <label className="flex cursor-pointer items-center gap-2 text-gray-700">
-              <input
-                type="checkbox"
-                checked={includeTaskMd}
-                onChange={(e) => setIncludeTaskMd(e.target.checked)}
-                className="rounded border-gray-300 text-blue-600"
-              />
-              <span>提取「需求描述.md」修改方案要点</span>
-            </label>
-            <label className="flex cursor-pointer items-center gap-2 text-gray-700">
-              <input
-                type="checkbox"
-                checked={includePomodoro}
-                onChange={(e) => setIncludePomodoro(e.target.checked)}
-                className="rounded border-gray-300 text-blue-600"
-              />
-              <span>附带番茄专注统计</span>
-            </label>
+            {reportStyle === "configured" ? (
+              <div className="rounded-md bg-blue-50/70 px-2 py-1 text-[10px] text-blue-700">
+                当前方案：
+                {BUILTIN_WEEKLY_PRESETS.find((p) => p.id === exportConfig.activePresetId)?.name ??
+                  exportConfig.customPresets.find((p) => p.id === exportConfig.activePresetId)
+                    ?.name ??
+                  "自定义字段配置"}
+                ，详细列与问题备注请在「配置导出」中调整。
+              </div>
+            ) : (
+              <>
+                <label className="flex cursor-pointer items-center gap-2 text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={includeTaskMd}
+                    onChange={(e) => setIncludeTaskMd(e.target.checked)}
+                    className="rounded border-gray-300 text-blue-600"
+                  />
+                  <span>提取「需求描述.md」修改方案要点</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={includePomodoro}
+                    onChange={(e) => setIncludePomodoro(e.target.checked)}
+                    className="rounded border-gray-300 text-blue-600"
+                  />
+                  <span>附带番茄专注统计</span>
+                </label>
+              </>
+            )}
           </div>
 
           <div className="space-y-2 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5">
@@ -741,6 +828,7 @@ export function WorkWeeklyPage() {
                       if (!ok) return;
                     }
                     setReportKey(r.key);
+                    setLoadedKey(r.key);
                   }}
                   className={`w-full rounded-xl border p-2.5 text-left text-xs transition ${
                     reportKey === r.key
@@ -823,6 +911,15 @@ export function WorkWeeklyPage() {
 
             <button
               type="button"
+              onClick={() => setExportModalOpen(true)}
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>配置导出</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleCopy}
               className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
             >
@@ -889,7 +986,7 @@ export function WorkWeeklyPage() {
 
           {viewMode !== "edit" && (
             <div
-              className={`min-h-[420px] overflow-y-auto p-5 text-sm leading-relaxed text-gray-800 [&_blockquote]:border-l-4 [&_blockquote]:border-amber-300 [&_blockquote]:bg-amber-50/50 [&_blockquote]:px-3 [&_blockquote]:py-1.5 [&_h1]:mb-3 [&_h1]:text-lg [&_h1]:font-bold [&_h2]:mt-4 [&_h2]:mb-2 [&_h2]:border-b [&_h2]:border-gray-100 [&_h2]:pb-1 [&_h2]:text-base [&_h2]:font-semibold [&_li]:my-0.5 [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5 ${
+              className={`min-h-[420px] overflow-y-auto p-5 text-sm leading-relaxed text-gray-800 [&_blockquote]:border-l-4 [&_blockquote]:border-amber-300 [&_blockquote]:bg-amber-50/50 [&_blockquote]:px-3 [&_blockquote]:py-1.5 [&_h1]:mb-3 [&_h1]:text-lg [&_h1]:font-bold [&_h2]:mt-4 [&_h2]:mb-2 [&_h2]:border-b [&_h2]:border-gray-100 [&_h2]:pb-1 [&_h2]:text-base [&_h2]:font-semibold [&_li]:my-0.5 [&_p]:my-2 [&_table]:my-2 [&_table]:w-full [&_table]:border-collapse [&_table]:text-xs [&_td]:border [&_td]:border-gray-200 [&_td]:px-2.5 [&_td]:py-1.5 [&_th]:border [&_th]:border-gray-200 [&_th]:bg-gray-50 [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold [&_ul]:list-disc [&_ul]:pl-5 ${
                 viewMode === "preview" ? "md:col-span-2" : ""
               }`}
             >
@@ -900,6 +997,26 @@ export function WorkWeeklyPage() {
           )}
         </div>
       </div>
+
+      <WeeklyExportModal
+        open={exportModalOpen}
+        onClose={() => setExportModalOpen(false)}
+        reportKey={reportKey}
+        startDate={startDate}
+        endDate={endDate}
+        tasks={selectedTasks}
+        completedTodos={todoStats.completedTodos}
+        inProgressTodos={todoStats.inProgressTodos}
+        nextPlanTodos={todoStats.nextPlanTodos}
+        totalPomodoros={todoStats.totalPomodoros}
+        config={exportConfig}
+        onConfigChange={setExportConfig}
+        onSaveConfig={persistExportConfig}
+        onApplyToEditor={(text) => {
+          setContent(text);
+          toast.success("已将配置化周报写入右侧编辑器");
+        }}
+      />
 
       <TencentDocPushModal
         open={tencentModalOpen}

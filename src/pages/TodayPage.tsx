@@ -12,6 +12,7 @@ import {
   Clock,
   Copy,
   FileText,
+  Fingerprint,
   Flame,
   Heart,
   Hourglass,
@@ -43,6 +44,7 @@ import {
 } from "../lib/date";
 import { getLunarAlmanac } from "../lib/lunar";
 import { getTaskProgress, isTaskEffectivelyDone } from "../lib/taskFilter";
+import { useAttendanceStore } from "../store/runtimeStore";
 import type { CnDayInfo, Todo } from "../lib/types";
 import { useAppStore } from "../store/appStore";
 
@@ -83,6 +85,9 @@ export function TodayPage() {
   );
   const today = todayYmd();
   const tomorrow = addDaysYmd(today, 1);
+  const { config: attConfig, snapshot: attSnap } = useAttendanceStore(
+    useShallow((s) => ({ config: s.config, snapshot: s.snapshot })),
+  );
 
   const [cnInfo, setCnInfo] = useState<CnDayInfo | null>(null);
   const [quickInput, setQuickInput] = useState("");
@@ -520,6 +525,42 @@ export function TodayPage() {
           />
         </div>
       </div>
+
+      {/* 考勤打卡与漏打卡快捷条 */}
+      {(attSnap || attConfig?.tokenStatus === "expired") && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 text-xs ${
+            attConfig?.tokenStatus === "expired" || (attSnap?.currentMonthMissDates.length ?? 0) > 0
+              ? "border-rose-200 bg-rose-50/70 text-rose-800"
+              : attSnap?.todayNeedsAttention || attSnap?.todayRecord?.isTodayPendingOff
+                ? "border-amber-200 bg-amber-50/70 text-amber-800"
+                : "border-emerald-200 bg-emerald-50/60 text-emerald-800"
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Fingerprint className="h-4 w-4 shrink-0" />
+            <span className="font-semibold">今日考勤</span>
+            <span>
+              {attConfig?.tokenStatus === "expired"
+                ? "X-token 已过期，请前往重新扫码登录"
+                : attSnap?.todayRecord?.clock
+                  ? `打卡记录：${attSnap.todayRecord.clock}`
+                  : attSnap?.todayRecord?.anomalyReason || "暂未检测到打卡记录"}
+            </span>
+            {attSnap && attSnap.currentMonthMissDates.length > 0 && (
+              <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-medium text-rose-700">
+                本月漏打卡 {attSnap.currentMonthMissDates.length} 天（{attSnap.currentMonthMissDates.slice(-2).join("、")}）
+              </span>
+            )}
+          </div>
+          <Link
+            to="/work/attendance"
+            className="font-medium underline-offset-2 hover:underline"
+          >
+            查看考勤日历 →
+          </Link>
+        </div>
+      )}
 
       {/* 快速添加框 */}
       <form

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   BookOpen,
@@ -26,7 +26,7 @@ import { CalendarDateTile, DateBadge } from "../components/DateBadge";
 import { DatePicker } from "../components/DatePicker";
 import { TencentDocPushModal } from "../components/TencentDocPushModal";
 import { api } from "../lib/api";
-import { addDaysYmd, formatDateZh, todayYmd } from "../lib/date";
+import { addDaysYmd, formatDateZh, isValidYmd, todayYmd } from "../lib/date";
 import type { JournalSummary } from "../lib/types";
 import { useAppStore } from "../store/appStore";
 
@@ -46,15 +46,11 @@ export function LifeJournalPage() {
   const today = todayYmd();
   const rawDateParam = searchParams.get("date");
   const initialDate =
-    rawDateParam && /^\d{4}-\d{2}-\d{2}$/.test(rawDateParam) ? rawDateParam : today;
+    rawDateParam && isValidYmd(rawDateParam) ? rawDateParam : today;
 
   const [selectedDate, setSelectedDate] = useState(initialDate);
-
-  useEffect(() => {
-    if (rawDateParam && /^\d{4}-\d{2}-\d{2}$/.test(rawDateParam)) {
-      setSelectedDate(rawDateParam);
-    }
-  }, [rawDateParam]);
+  const [loadedDate, setLoadedDate] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
   const [summaries, setSummaries] = useState<JournalSummary[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -80,7 +76,10 @@ export function LifeJournalPage() {
   const makeSnapshot = (m: number, e: number, tg: string[], c: string) =>
     JSON.stringify({ mood: m, energy: e, tags: tg, content: c });
 
-  const isDirty = makeSnapshot(mood, energy, tags, content) !== savedSnapshot;
+  const isDirty =
+    loadedDate === selectedDate &&
+    savedSnapshot !== "" &&
+    makeSnapshot(mood, energy, tags, content) !== savedSnapshot;
 
   const refreshList = useCallback(async () => {
     try {
@@ -92,15 +91,18 @@ export function LifeJournalPage() {
   }, []);
 
   const loadEntry = useCallback(async (date: string) => {
+    const seq = ++loadSeqRef.current;
     setLoadingEntry(true);
     try {
       const entry = await api.readJournal(date);
+      if (seq !== loadSeqRef.current) return;
       setMood(entry.mood);
       setEnergy(entry.energy);
       setTags(entry.tags || []);
       setContent(entry.content);
       setEntryExists(entry.exists);
       setEntryPath(entry.path);
+      setLoadedDate(date);
       setSavedSnapshot(
         JSON.stringify({
           mood: entry.mood,
@@ -110,9 +112,13 @@ export function LifeJournalPage() {
         }),
       );
     } catch (err) {
-      toast.error(`加载日记失败: ${err}`);
+      if (seq === loadSeqRef.current) {
+        toast.error(`加载日记失败: ${err}`);
+      }
     } finally {
-      setLoadingEntry(false);
+      if (seq === loadSeqRef.current) {
+        setLoadingEntry(false);
+      }
     }
   }, []);
 
@@ -124,7 +130,7 @@ export function LifeJournalPage() {
     void loadEntry(selectedDate);
   }, [selectedDate, loadEntry]);
 
-  const handleSelectDate = async (nextDate: string) => {
+  const handleSelectDate = useCallback(async (nextDate: string) => {
     if (!nextDate || nextDate === selectedDate) return;
     if (isDirty) {
       const ok = await confirmDialog({
@@ -136,9 +142,19 @@ export function LifeJournalPage() {
       if (!ok) return;
     }
     setSelectedDate(nextDate);
-  };
+  }, [selectedDate, isDirty]);
+
+  const lastUrlDateRef = useRef<string | null>(rawDateParam);
+  useEffect(() => {
+    if (rawDateParam === lastUrlDateRef.current) return;
+    lastUrlDateRef.current = rawDateParam;
+    if (rawDateParam && isValidYmd(rawDateParam) && rawDateParam !== selectedDate) {
+      void handleSelectDate(rawDateParam);
+    }
+  }, [rawDateParam, selectedDate, handleSelectDate]);
 
   const handleSave = useCallback(async () => {
+    if (saving || loadingEntry || loadedDate !== selectedDate) return;
     setSaving(true);
     try {
       const summary = await api.saveJournal({
@@ -162,7 +178,7 @@ export function LifeJournalPage() {
     } finally {
       setSaving(false);
     }
-  }, [selectedDate, mood, energy, tags, content, entryPath, refreshList]);
+  }, [saving, loadingEntry, loadedDate, selectedDate, mood, energy, tags, content, entryPath, refreshList]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

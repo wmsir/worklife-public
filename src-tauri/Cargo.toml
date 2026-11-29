@@ -1,10 +1,10 @@
 [package]
 name = "app"
-version = "0.2.3"
+version = "0.2.4"
 description = "LifeWork 工作与生活管理桌面软件"
 authors = ["meng"]
 license = ""
-repository = ""
+repository = "https://github.com/wmsir/worklife-public"
 edition = "2024"
 rust-version = "1.90"
 

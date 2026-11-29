@@ -172,17 +172,17 @@ pub fn sanitize_folder_name(code: &str, name: &str) -> String {
     let clean_name = sanitize_part(name);
     let raw = if clean_name.is_empty() {
         clean_code
+    } else if clean_code.is_empty() {
+        clean_name
     } else {
         format!("{clean_code}-{clean_name}")
     };
-    let trimmed = raw
-        .trim()
-        .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
-    let truncated: String = trimmed.chars().take(80).collect();
-    truncated
-        .trim()
-        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
-        .to_string()
+    let seg = crate::store::sanitize_fs_segment(&raw);
+    if seg.is_empty() {
+        "未命名任务".to_string()
+    } else {
+        seg
+    }
 }
 
 pub struct TaskScaffoldMeta<'a> {
@@ -628,20 +628,16 @@ fn find_task_dir(tasks_dir: &Path, code: &str) -> Option<(PathBuf, String)> {
     let prefix = format!("{code}-");
     let clean_prefix = format!("{clean_code}-");
     let entries = fs::read_dir(tasks_dir).ok()?;
+    let mut name_fallback: Option<(PathBuf, String)> = None;
     for entry in entries.flatten() {
         let p = entry.path();
         if !p.is_dir() {
             continue;
         }
         let dir_name = entry.file_name().to_string_lossy().to_string();
-        if dir_name == code
-            || dir_name.starts_with(&prefix)
-            || (!clean_code.is_empty()
-                && (dir_name == clean_code || dir_name.starts_with(&clean_prefix)))
-        {
-            return Some((p, dir_name));
+        if dir_name.starts_with('.') {
+            continue;
         }
-        // Fallback: check task.json inside dir in case code contains special chars or custom folder
         let tj = p.join("task.json");
         if tj.exists() {
             if let Ok(raw) = fs::read_to_string(&tj) {
@@ -649,11 +645,50 @@ fn find_task_dir(tasks_dir: &Path, code: &str) -> Option<(PathBuf, String)> {
                     if rec.code == code {
                         return Some((p, dir_name));
                     }
+                    // task.json exists for a different task code -> never hijack by folder prefix
+                    continue;
                 }
             }
         }
+        if dir_name == code || (!clean_code.is_empty() && dir_name == clean_code) {
+            return Some((p, dir_name));
+        }
+        if name_fallback.is_none()
+            && (dir_name.starts_with(&prefix)
+                || (!clean_code.is_empty() && dir_name.starts_with(&clean_prefix)))
+        {
+            name_fallback = Some((p, dir_name));
+        }
     }
-    None
+    name_fallback
+}
+
+fn infer_code_and_name_from_folder(folder_name: &str) -> (String, String) {
+    if let Ok(re_self) = regex::Regex::new(r"^(自建-\d{8}-\d{6}(?:-\d+)?)(?:[-_](.+))?$") {
+        if let Some(caps) = re_self.captures(folder_name) {
+            let code = caps.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
+            let name = caps.get(2).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
+            return (code, name);
+        }
+    }
+    if let Ok(re_code) = regex::Regex::new(r"^([A-Za-z]+-\d+(?:-\d+)*)(?:[-_](.+))?$") {
+        if let Some(caps) = re_code.captures(folder_name) {
+            let code = caps.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
+            let name = caps.get(2).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
+            return (code, name);
+        }
+    }
+    let code = folder_name
+        .split('-')
+        .next()
+        .unwrap_or(folder_name)
+        .trim()
+        .to_string();
+    let name = folder_name
+        .split_once('-')
+        .map(|(_, rest)| rest.trim().to_string())
+        .unwrap_or_default();
+    (code, name)
 }
 
 fn read_or_init_task_json(dir: &Path, folder_name: &str) -> Result<TaskRecord, String> {
@@ -671,17 +706,8 @@ fn read_or_init_task_json(dir: &Path, folder_name: &str) -> Result<TaskRecord, S
         return Ok(rec);
     }
 
-    // 只有文件夹、没有 task.json：code = 目录名第一个 '-' 之前的部分
-    let code = folder_name
-        .split('-')
-        .next()
-        .unwrap_or(folder_name)
-        .trim()
-        .to_string();
-    let name = folder_name
-        .split_once('-')
-        .map(|(_, rest)| rest.trim().to_string())
-        .unwrap_or_default();
+    // 只有文件夹、没有 task.json：智能推断 code 与 name
+    let (code, name) = infer_code_and_name_from_folder(folder_name);
     let now = now_iso();
     let rec = TaskRecord {
         code,
@@ -909,7 +935,10 @@ pub fn task_update_in_root(
         .unwrap_or(false);
     let explicit_progress = obj
         .get("progress")
-        .and_then(|v| v.as_u64())
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_f64().map(|f| f.round().clamp(0.0, 100.0) as u64))
+        })
         .map(|n| n.min(100) as u8);
 
     if let Some(v) = obj.get("startDate").and_then(|v| v.as_str()) {
@@ -1411,7 +1440,10 @@ pub fn task_write_workspace_file_in_root(
     let tdir = tasks_root_dir(root);
     let (dir, _) = find_task_dir(&tdir, code)
         .ok_or_else(|| format!("未找到任务目录: {code}"))?;
-    let (target, _) = crate::project_fs::resolve_safe_subpath(&dir, rel_path)?;
+    let (target, norm_rel) = crate::project_fs::resolve_safe_subpath(&dir, rel_path)?;
+    if norm_rel.eq_ignore_ascii_case("task.json") {
+        return Err("task.json 为任务元数据文件，不可通过文档编辑器覆盖".to_string());
+    }
     let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
     if !crate::project_fs::is_text_editable_ext(ext) {
         return Err(format!("不支持在线保存的文件类型: .{ext}"));
@@ -2021,6 +2053,9 @@ mod tests {
         assert_eq!(updated.progress, 65);
         assert!(updated.history.iter().any(|h| h.event == "进度更新为 65%"));
 
+        let float_updated = task_update_in_root(root, "TASK-7777", json!({ "progress": 40.0 })).unwrap();
+        assert_eq!(float_updated.progress, 40);
+
         let clamped = task_update_in_root(root, "TASK-7777", json!({ "progress": 150 })).unwrap();
         assert_eq!(clamped.progress, 100);
 
@@ -2048,5 +2083,32 @@ mod tests {
         }"#;
         let legacy: TaskRecord = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(legacy.progress, 0);
+    }
+
+    #[test]
+    fn test_find_task_dir_does_not_hijack_prefix_collision() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        tasks_sync_in_root(
+            root,
+            vec![TaskSyncItem {
+                code: "TASK-1-01".into(),
+                card_id: Some(101),
+                name: Some("子任务碰撞测试".into()),
+                sprint: None,
+                sprint_start: None,
+                sprint_end: None,
+                plan_test_date: None,
+            }],
+        )
+        .unwrap();
+
+        let tdir = tasks_root_dir(root);
+        assert!(find_task_dir(&tdir, "TASK-1-01").is_some());
+        assert!(find_task_dir(&tdir, "TASK-1").is_none());
+
+        let (code, name) = infer_code_and_name_from_folder("TASK-1-01_子任务碰撞测试");
+        assert_eq!(code, "TASK-1-01");
+        assert_eq!(name, "子任务碰撞测试");
     }
 }

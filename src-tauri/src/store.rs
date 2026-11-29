@@ -1,4 +1,4 @@
-use chrono::{Datelike, Duration, Local, NaiveDate, Weekday};
+use chrono::{Datelike, Duration, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -28,12 +28,29 @@ pub fn atomic_write_text_unlocked(path: &Path, content: &str) -> Result<(), Stri
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败 {}: {e}", parent.display()))?;
     }
-    let tmp = PathBuf::from(format!("{}.tmp", path.to_string_lossy()));
+    let tmp = PathBuf::from(format!("{}.tmp-{}", path.to_string_lossy(), Uuid::new_v4()));
     fs::write(&tmp, content.as_bytes()).map_err(|e| format!("写入临时文件失败 {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("原子重命名失败 {}: {e}", path.display())
-    })
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                if attempt < 2 && e.kind() == std::io::ErrorKind::PermissionDenied {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    last_err = Some(e);
+                    continue;
+                }
+                last_err = Some(e);
+                break;
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    Err(format!(
+        "原子重命名失败 {}: {}",
+        path.display(),
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
 }
 
 pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
@@ -133,8 +150,10 @@ pub fn next_repeat_date(base_date: &str, repeat: &str) -> Option<String> {
         "daily" => Some((base + Duration::days(1)).format("%Y-%m-%d").to_string()),
         "workdays" => {
             let mut cur = base + Duration::days(1);
-            while matches!(cur.weekday(), Weekday::Sat | Weekday::Sun) {
+            let mut guard = 0;
+            while !crate::worktime::calendar::is_cn_workday(cur) && guard < 60 {
                 cur += Duration::days(1);
+                guard += 1;
             }
             Some(cur.format("%Y-%m-%d").to_string())
         }
@@ -878,25 +897,38 @@ pub fn batch_reschedule_todos(
     Ok(updated)
 }
 
-#[tauri::command]
-pub fn clear_done_todos(app: AppHandle, project_id: Option<String>) -> Result<usize, String> {
-    let root = data_root_dir(&app)?;
-    let mut todos = load_todos_from_root(&root)?;
+pub fn clear_done_todos_in_root(
+    root: &Path,
+    project_id: Option<String>,
+) -> Result<usize, String> {
+    let mut todos = load_todos_from_root(root)?;
     let before = todos.len();
     let filter_pid = project_id.filter(|s| !s.trim().is_empty());
+    let scope_ids: Option<HashSet<String>> = if let Some(ref pid) = filter_pid {
+        let projects = load_projects_from_root(root)?;
+        Some(collect_descendant_project_ids(&projects, pid))
+    } else {
+        None
+    };
     todos.retain(|t| {
         if !t.done {
             return true;
         }
-        if let Some(pid) = &filter_pid {
-            &t.project_id != pid
+        if let Some(ref ids) = scope_ids {
+            !ids.contains(&t.project_id)
         } else {
             false
         }
     });
     let removed = before.saturating_sub(todos.len());
-    save_todos_to_root(&root, &todos)?;
+    save_todos_to_root(root, &todos)?;
     Ok(removed)
+}
+
+#[tauri::command]
+pub fn clear_done_todos(app: AppHandle, project_id: Option<String>) -> Result<usize, String> {
+    let root = data_root_dir(&app)?;
+    clear_done_todos_in_root(&root, project_id)
 }
 
 #[cfg(test)]
@@ -1126,5 +1158,82 @@ mod tests {
         let remaining_todos = load_todos_from_root(dir.path()).unwrap();
         assert_eq!(remaining_todos.len(), 1);
         assert_eq!(remaining_todos[0].id, "t-root");
+    }
+
+    #[test]
+    fn test_clear_done_todos_descendant_scope() {
+        let dir = tempdir().unwrap();
+        let p_parent = create_project_in_root(
+            dir.path(),
+            CreateProjectInput {
+                name: "父项目".into(),
+                kind: "work".into(),
+                icon: String::new(),
+                color: String::new(),
+                parent_id: None,
+            },
+        )
+        .unwrap();
+        let p_child = create_project_in_root(
+            dir.path(),
+            CreateProjectInput {
+                name: "子项目".into(),
+                kind: "work".into(),
+                icon: String::new(),
+                color: String::new(),
+                parent_id: Some(p_parent.id.clone()),
+            },
+        )
+        .unwrap();
+        let p_other = create_project_in_root(
+            dir.path(),
+            CreateProjectInput {
+                name: "其他项目".into(),
+                kind: "life".into(),
+                icon: String::new(),
+                color: String::new(),
+                parent_id: None,
+            },
+        )
+        .unwrap();
+
+        let make_todo = |id: &str, pid: &str, done: bool| Todo {
+            id: id.into(),
+            project_id: pid.into(),
+            title: id.into(),
+            note: String::new(),
+            date: None,
+            time: None,
+            priority: 2,
+            done,
+            task_code: None,
+            template_id: None,
+            created_at: "2026-11-23T09:00:00".into(),
+            done_at: None,
+            tags: vec![],
+            repeat: "none".into(),
+            subtasks: vec![],
+            pomodoros: 0,
+            spawned_next: false,
+        };
+        save_todos_to_root(
+            dir.path(),
+            &[
+                make_todo("d-parent", &p_parent.id, true),
+                make_todo("d-child", &p_child.id, true),
+                make_todo("u-child", &p_child.id, false),
+                make_todo("d-other", &p_other.id, true),
+            ],
+        )
+        .unwrap();
+
+        let removed = clear_done_todos_in_root(dir.path(), Some(p_parent.id)).unwrap();
+        assert_eq!(removed, 2);
+        let left: Vec<String> = load_todos_from_root(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(left, vec!["u-child".to_string(), "d-other".to_string()]);
     }
 }

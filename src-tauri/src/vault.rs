@@ -150,6 +150,131 @@ pub struct WeeklyReportSummary {
     pub path: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyTaskNote {
+    #[serde(default)]
+    pub issue: String,
+    #[serde(default)]
+    pub need_help: bool,
+    #[serde(default)]
+    pub help_detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyReportSections {
+    #[serde(default = "default_true")]
+    pub include_header: bool,
+    #[serde(default)]
+    pub include_completed_todos: bool,
+    #[serde(default)]
+    pub include_next_plan: bool,
+    #[serde(default)]
+    pub include_summary_issue: bool,
+    #[serde(default)]
+    pub include_pomodoro: bool,
+}
+
+impl Default for WeeklyReportSections {
+    fn default() -> Self {
+        Self {
+            include_header: true,
+            include_completed_todos: false,
+            include_next_plan: false,
+            include_summary_issue: false,
+            include_pomodoro: false,
+        }
+    }
+}
+
+fn default_weekly_fields() -> Vec<String> {
+    vec![
+        "code".to_string(),
+        "name".to_string(),
+        "progress".to_string(),
+        "issue".to_string(),
+        "needHelp".to_string(),
+    ]
+}
+
+fn default_weekly_layout() -> String {
+    "table".to_string()
+}
+
+fn default_weekly_preset_id() -> String {
+    "compact".to_string()
+}
+
+fn default_issue_text() -> String {
+    "无".to_string()
+}
+
+fn default_need_help_text() -> String {
+    "否".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyExportPreset {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_weekly_fields")]
+    pub fields: Vec<String>,
+    #[serde(default = "default_weekly_layout")]
+    pub layout: String,
+    #[serde(default)]
+    pub sections: WeeklyReportSections,
+    #[serde(default = "default_issue_text")]
+    pub default_issue: String,
+    #[serde(default = "default_need_help_text")]
+    pub default_need_help: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyExportConfig {
+    #[serde(default = "default_weekly_preset_id")]
+    pub active_preset_id: String,
+    #[serde(default = "default_weekly_fields")]
+    pub fields: Vec<String>,
+    #[serde(default = "default_weekly_layout")]
+    pub layout: String,
+    #[serde(default)]
+    pub sections: WeeklyReportSections,
+    #[serde(default = "default_issue_text")]
+    pub default_issue: String,
+    #[serde(default = "default_need_help_text")]
+    pub default_need_help: String,
+    #[serde(default)]
+    pub custom_presets: Vec<WeeklyExportPreset>,
+    #[serde(default)]
+    pub task_notes_by_report: HashMap<String, HashMap<String, WeeklyTaskNote>>,
+}
+
+impl Default for WeeklyExportConfig {
+    fn default() -> Self {
+        Self {
+            active_preset_id: default_weekly_preset_id(),
+            fields: default_weekly_fields(),
+            layout: default_weekly_layout(),
+            sections: WeeklyReportSections::default(),
+            default_issue: default_issue_text(),
+            default_need_help: default_need_help_text(),
+            custom_presets: Vec::new(),
+            task_notes_by_report: HashMap::new(),
+        }
+    }
+}
+
+fn weekly_export_config_path(root: &Path) -> PathBuf {
+    meta_dir(root).join("weekly_export_config.json")
+}
+
+fn weekly_exports_dir(root: &Path) -> PathBuf {
+    weekly_reports_dir(root).join("导出")
+}
+
 fn notes_path(root: &Path) -> PathBuf {
     meta_dir(root).join("notes.json")
 }
@@ -497,6 +622,7 @@ pub fn record_recurring_bill_for_month_in_root(
     let first = NaiveDate::parse_from_str(&probe, "%Y-%m-%d")
         .map_err(|e| format!("月份格式应为 YYYY-MM: {e}"))?;
     use chrono::Datelike;
+    let norm_ym = format!("{:04}-{:02}", first.year(), first.month());
     let max_d = days_in_month(first.year(), first.month());
 
     let mut data = load_finance_from_root(root)?;
@@ -505,6 +631,13 @@ pub fn record_recurring_bill_for_month_in_root(
         .iter()
         .position(|b| b.id == bill_id)
         .ok_or_else(|| format!("未找到固定账单: {bill_id}"))?;
+
+    if data.recurring_bills[pos].last_recorded_month.as_deref() == Some(norm_ym.as_str()) {
+        return Err(format!(
+            "固定账单「{}」在 {norm_ym} 已入账，请勿重复记入",
+            data.recurring_bills[pos].name
+        ));
+    }
 
     let bill = &mut data.recurring_bills[pos];
     let clamped_day = (bill.due_day as u32).clamp(1, max_d);
@@ -524,7 +657,7 @@ pub fn record_recurring_bill_for_month_in_root(
         note,
         created_at: now_iso(),
     };
-    bill.last_recorded_month = Some(ym);
+    bill.last_recorded_month = Some(norm_ym);
     data.transactions.push(tx);
     sort_transactions(&mut data.transactions);
     atomic_write_json(&finance_path(root), &data)?;
@@ -532,10 +665,14 @@ pub fn record_recurring_bill_for_month_in_root(
 }
 
 fn csv_escape(field: &str) -> String {
-    if field.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", field.replace('"', "\"\""))
+    let mut s = field.to_string();
+    if matches!(s.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r')) {
+        s = format!("'{s}");
+    }
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
     } else {
-        field.to_string()
+        s
     }
 }
 
@@ -793,11 +930,225 @@ pub fn open_weekly_reports_dir(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("打开周报目录失败: {e}"))
 }
 
+fn normalize_weekly_fields(raw: Vec<String>) -> Vec<String> {
+    const ALLOWED: [&str; 10] = [
+        "code",
+        "name",
+        "progress",
+        "status",
+        "issue",
+        "needHelp",
+        "sprint",
+        "dates",
+        "repos",
+        "mdSummary",
+    ];
+    let mut out = Vec::new();
+    for item in raw {
+        if ALLOWED.contains(&item.as_str()) && !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    if out.is_empty() {
+        default_weekly_fields()
+    } else {
+        out
+    }
+}
+
+fn normalize_weekly_layout(raw: &str) -> String {
+    match raw.trim() {
+        "table" | "list" | "plain" => raw.trim().to_string(),
+        _ => default_weekly_layout(),
+    }
+}
+
+fn normalize_weekly_export_config(mut cfg: WeeklyExportConfig) -> WeeklyExportConfig {
+    cfg.fields = normalize_weekly_fields(cfg.fields);
+    cfg.layout = normalize_weekly_layout(&cfg.layout);
+    if cfg.default_issue.trim().is_empty() {
+        cfg.default_issue = default_issue_text();
+    }
+    if cfg.default_need_help.trim().is_empty() {
+        cfg.default_need_help = default_need_help_text();
+    }
+    for preset in &mut cfg.custom_presets {
+        preset.name = preset.name.trim().to_string();
+        preset.fields = normalize_weekly_fields(std::mem::take(&mut preset.fields));
+        preset.layout = normalize_weekly_layout(&preset.layout);
+        if preset.default_issue.trim().is_empty() {
+            preset.default_issue = default_issue_text();
+        }
+        if preset.default_need_help.trim().is_empty() {
+            preset.default_need_help = default_need_help_text();
+        }
+    }
+    cfg.custom_presets.retain(|p| !p.id.trim().is_empty() && !p.name.is_empty());
+    if cfg.custom_presets.len() > 20 {
+        cfg.custom_presets.truncate(20);
+    }
+
+    let mut cleaned_notes: HashMap<String, HashMap<String, WeeklyTaskNote>> = HashMap::new();
+    let mut keys: Vec<String> = cfg.task_notes_by_report.keys().cloned().collect();
+    keys.sort_by(|a, b| b.cmp(a));
+    for report_key in keys {
+        if cleaned_notes.len() >= 40 {
+            break;
+        }
+        if let Some(task_map) = cfg.task_notes_by_report.remove(&report_key) {
+            let mut valid_tasks = HashMap::new();
+            for (code, note) in task_map {
+                let issue = note.issue.trim().to_string();
+                let help_detail = note.help_detail.trim().to_string();
+                if issue.is_empty() && !note.need_help && help_detail.is_empty() {
+                    continue;
+                }
+                valid_tasks.insert(
+                    code,
+                    WeeklyTaskNote {
+                        issue,
+                        need_help: note.need_help,
+                        help_detail,
+                    },
+                );
+            }
+            if !valid_tasks.is_empty() {
+                cleaned_notes.insert(report_key, valid_tasks);
+            }
+        }
+    }
+    cfg.task_notes_by_report = cleaned_notes;
+    cfg
+}
+
+pub fn load_weekly_export_config_from_root(root: &Path) -> Result<WeeklyExportConfig, String> {
+    let path = weekly_export_config_path(root);
+    let _guard = FILE_LOCK.lock().map_err(|e| format!("文件锁异常: {e}"))?;
+    if !path.exists() {
+        return Ok(WeeklyExportConfig::default());
+    }
+    let raw = fs::read_to_string(&path).map_err(|e| format!("读取周报导出配置失败: {e}"))?;
+    let parsed: WeeklyExportConfig =
+        serde_json::from_str(&raw).map_err(|e| format!("解析周报导出配置失败: {e}"))?;
+    Ok(normalize_weekly_export_config(parsed))
+}
+
+pub fn save_weekly_export_config_in_root(
+    root: &Path,
+    cfg: WeeklyExportConfig,
+) -> Result<WeeklyExportConfig, String> {
+    let normalized = normalize_weekly_export_config(cfg);
+    atomic_write_json(&weekly_export_config_path(root), &normalized)?;
+    Ok(normalized)
+}
+
+pub fn export_weekly_report_file_in_root(
+    root: &Path,
+    key: &str,
+    format: &str,
+    content: &str,
+    headers: &[String],
+    rows: &[Vec<String>],
+    target_path: Option<&str>,
+) -> Result<String, String> {
+    let ext = match format.trim().to_ascii_lowercase().as_str() {
+        "md" => "md",
+        "txt" => "txt",
+        "csv" => "csv",
+        other => return Err(format!("不支持的导出格式: {other}")),
+    };
+
+    let payload = if ext == "csv" {
+        let mut out = String::from("\u{FEFF}");
+        if !headers.is_empty() {
+            let escaped: Vec<String> = headers.iter().map(|h| csv_escape(h)).collect();
+            out.push_str(&escaped.join(","));
+            out.push_str("\r\n");
+        }
+        for row in rows {
+            let escaped: Vec<String> = row.iter().map(|c| csv_escape(c)).collect();
+            out.push_str(&escaped.join(","));
+            out.push_str("\r\n");
+        }
+        out
+    } else {
+        content.to_string()
+    };
+
+    let out_path = if let Some(raw_target) = target_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut pb = PathBuf::from(raw_target);
+        let matches_ext = pb
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case(ext))
+            .unwrap_or(false);
+        if !matches_ext {
+            let new_name = match pb.file_name().and_then(|n| n.to_str()) {
+                Some(name) if !name.is_empty() => format!("{name}.{ext}"),
+                _ => format!("周报导出.{ext}"),
+            };
+            pb.set_file_name(new_name);
+        }
+        pb
+    } else {
+        let safe = sanitize_report_key(key)?;
+        weekly_exports_dir(root).join(format!("{safe}.{ext}"))
+    };
+
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建导出目录失败: {e}"))?;
+        }
+    }
+    atomic_write_text(&out_path, &payload)?;
+    Ok(out_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn get_weekly_export_config(app: AppHandle) -> Result<WeeklyExportConfig, String> {
+    let root = data_root_dir(&app)?;
+    load_weekly_export_config_from_root(&root)
+}
+
+#[tauri::command]
+pub fn save_weekly_export_config(
+    app: AppHandle,
+    config: WeeklyExportConfig,
+) -> Result<WeeklyExportConfig, String> {
+    let root = data_root_dir(&app)?;
+    save_weekly_export_config_in_root(&root, config)
+}
+
+#[tauri::command]
+pub fn export_weekly_report_file(
+    app: AppHandle,
+    key: String,
+    format: String,
+    content: String,
+    headers: Vec<String>,
+    rows: Vec<Vec<String>>,
+    target_path: Option<String>,
+) -> Result<String, String> {
+    let root = data_root_dir(&app)?;
+    export_weekly_report_file_in_root(
+        &root,
+        &key,
+        &format,
+        &content,
+        &headers,
+        &rows,
+        target_path.as_deref(),
+    )
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 中国日历月度节假日与调休查询
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub fn build_calendar_month_info(year: i32, month: u32) -> Result<HashMap<String, Value>, String> {
+    if !(1900..=2100).contains(&year) {
+        return Err(format!("年份超出支持范围 (1900-2100): {year}"));
+    }
     if !(1..=12).contains(&month) {
         return Err(format!("无效月份: {month}"));
     }
@@ -807,8 +1158,8 @@ pub fn build_calendar_month_info(year: i32, month: u32) -> Result<HashMap<String
     let last = NaiveDate::from_ymd_opt(year, month, last_day)
         .ok_or_else(|| format!("无效月末日期: {year}-{month}-{last_day}"))?;
 
-    let start = first - Duration::days(7);
-    let end = last + Duration::days(7);
+    let start = first - Duration::days(14);
+    let end = last + Duration::days(14);
     let mut map = HashMap::new();
     let mut curr = start;
     while curr <= end {
@@ -956,5 +1307,155 @@ mod tests {
         // 2026-02-17 Spring Festival holiday
         assert_eq!(map["2026-02-17"]["is_workday"], serde_json::json!(false));
         assert_eq!(map["2026-02-17"]["day_type"], serde_json::json!("holiday"));
+    }
+
+    #[test]
+    fn test_csv_formula_escape_and_duplicate_recurring_bill_rejected() {
+        assert_eq!(csv_escape("=cmd()"), "'=cmd()");
+        assert_eq!(csv_escape("+SUM(A1)"), "'+SUM(A1)");
+        assert_eq!(csv_escape("-1+2"), "'-1+2");
+        assert_eq!(csv_escape("@SUM"), "'@SUM");
+
+        let dir = tempdir().unwrap();
+        upsert_recurring_bill_in_root(
+            dir.path(),
+            RecurringBill {
+                id: "bill-rent".into(),
+                name: "房租".into(),
+                amount: 3200.0,
+                category: "居住".into(),
+                account: "招商银行".into(),
+                due_day: 5,
+                note: String::new(),
+                active: true,
+                last_recorded_month: None,
+            },
+        )
+        .unwrap();
+
+        let first = record_recurring_bill_for_month_in_root(dir.path(), "bill-rent", "2026-3").unwrap();
+        assert_eq!(first.transactions.len(), 1);
+        assert_eq!(
+            first.recurring_bills[0].last_recorded_month.as_deref(),
+            Some("2026-03")
+        );
+
+        let dup_err = record_recurring_bill_for_month_in_root(dir.path(), "bill-rent", "2026-03");
+        assert!(dup_err.is_err());
+    }
+
+    #[test]
+    fn test_weekly_export_config_roundtrip_and_note_cap() {
+        let dir = tempdir().unwrap();
+        let initial = load_weekly_export_config_from_root(dir.path()).unwrap();
+        assert_eq!(initial.fields, vec!["code", "name", "progress", "issue", "needHelp"]);
+        assert_eq!(initial.layout, "table");
+
+        let mut notes = HashMap::new();
+        for idx in 1..=45 {
+            let rk = format!("2026-W{idx:02}");
+            let mut per_task = HashMap::new();
+            per_task.insert(
+                "TASK-100".to_string(),
+                WeeklyTaskNote {
+                    issue: format!("问题 {idx}"),
+                    need_help: idx % 2 == 0,
+                    help_detail: if idx % 2 == 0 {
+                        "需要联调".to_string()
+                    } else {
+                        String::new()
+                    },
+                },
+            );
+            per_task.insert("TASK-EMPTY".to_string(), WeeklyTaskNote::default());
+            notes.insert(rk, per_task);
+        }
+
+        let cfg = WeeklyExportConfig {
+            active_preset_id: "custom-1".to_string(),
+            fields: vec![
+                "unknown".to_string(),
+                "code".to_string(),
+                "name".to_string(),
+                "name".to_string(),
+                "progress".to_string(),
+            ],
+            layout: "invalid".to_string(),
+            sections: WeeklyReportSections::default(),
+            default_issue: "暂无".to_string(),
+            default_need_help: "不需要".to_string(),
+            custom_presets: vec![WeeklyExportPreset {
+                id: "custom-1".to_string(),
+                name: "周会表格".to_string(),
+                fields: vec!["code".to_string(), "name".to_string()],
+                layout: "plain".to_string(),
+                sections: WeeklyReportSections::default(),
+                default_issue: "无".to_string(),
+                default_need_help: "否".to_string(),
+            }],
+            task_notes_by_report: notes,
+        };
+
+        let saved = save_weekly_export_config_in_root(dir.path(), cfg).unwrap();
+        assert_eq!(saved.fields, vec!["code", "name", "progress"]);
+        assert_eq!(saved.layout, "table");
+        assert_eq!(saved.task_notes_by_report.len(), 40);
+        assert!(saved.task_notes_by_report.contains_key("2026-W45"));
+        assert!(!saved.task_notes_by_report.contains_key("2026-W01"));
+        assert!(!saved.task_notes_by_report["2026-W45"].contains_key("TASK-EMPTY"));
+
+        let reloaded = load_weekly_export_config_from_root(dir.path()).unwrap();
+        assert_eq!(reloaded.custom_presets.len(), 1);
+        assert_eq!(reloaded.custom_presets[0].layout, "plain");
+    }
+
+    #[test]
+    fn test_export_weekly_report_file_csv_and_md() {
+        let dir = tempdir().unwrap();
+        let csv_path = export_weekly_report_file_in_root(
+            dir.path(),
+            "2026-W47",
+            "csv",
+            "",
+            &["任务编号".into(), "任务名称".into(), "进度".into(), "遇到的问题".into()],
+            &[vec![
+                "TASK-001".into(),
+                "工作台导出, 支持配置".into(),
+                "80%".into(),
+                "=cmd()".into(),
+            ]],
+            None,
+        )
+        .unwrap();
+        let csv_raw = fs::read_to_string(&csv_path).unwrap();
+        assert!(csv_raw.starts_with('\u{FEFF}'));
+        assert!(csv_raw.contains("任务编号,任务名称,进度,遇到的问题"));
+        assert!(csv_raw.contains("\"工作台导出, 支持配置\""));
+        assert!(csv_raw.contains("'=cmd()"));
+
+        let explicit_md = dir.path().join("custom_out").join("weekly");
+        let md_path = export_weekly_report_file_in_root(
+            dir.path(),
+            "2026-W47",
+            "md",
+            "# 周报测试\n\n- 完成",
+            &[],
+            &[],
+            Some(explicit_md.to_str().unwrap()),
+        )
+        .unwrap();
+        assert!(md_path.ends_with(".md"));
+        assert_eq!(fs::read_to_string(&md_path).unwrap(), "# 周报测试\n\n- 完成");
+
+        let bad_fmt = export_weekly_report_file_in_root(
+            dir.path(),
+            "2026-W47",
+            "xlsx",
+            "",
+            &[],
+            &[],
+            None,
+        );
+        assert!(bad_fmt.is_err());
     }
 }

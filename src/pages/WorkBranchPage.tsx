@@ -101,6 +101,7 @@ export function WorkBranchPage() {
   const [tagsOpen, setTagsOpen] = useState(false);
 
   const autoQueriedRef = useRef("");
+  const initializedReposRef = useRef(false);
   const [refDropdownOpen, setRefDropdownOpen] = useState(false);
   const [refFiltering, setRefFiltering] = useState(false);
   const refBoxRef = useRef<HTMLDivElement>(null);
@@ -159,9 +160,12 @@ export function WorkBranchPage() {
   useEffect(() => {
     if (settings?.worktime) {
       setRefBranch((prev) => prev || settings.worktime.branch_ref || "SIT");
-      const projs = settings.worktime.branch_projects ?? [];
-      setAllProjects(projs);
-      setSelectedProjects((prev) => (prev.length === 0 ? projs : prev));
+      if (!initializedReposRef.current) {
+        initializedReposRef.current = true;
+        const projs = settings.worktime.branch_projects ?? [];
+        setAllProjects(projs);
+        setSelectedProjects((prev) => (prev.length === 0 ? projs : prev));
+      }
     }
   }, [settings]);
 
@@ -184,14 +188,31 @@ export function WorkBranchPage() {
       setMatchedTags([]);
       return;
     }
+    let cancelled = false;
     wtCall<MatchedTag[]>("match_tags_by_projects", { projects: selectedProjects })
-      .then((res) => setMatchedTags(Array.isArray(res) ? res : []))
-      .catch(() => setMatchedTags([]));
+      .then((res) => {
+        if (!cancelled) setMatchedTags(Array.isArray(res) ? res : []);
+      })
+      .catch(() => {
+        if (!cancelled) setMatchedTags([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedProjects]);
 
+  const matchingSummary = useMemo(() => {
+    if (!summary) return null;
+    const q = taskCode.trim().toLowerCase();
+    if (!q) return summary;
+    return summary.code.toLowerCase() === q || String(summary.card_id) === q
+      ? summary
+      : null;
+  }, [summary, taskCode]);
+
   const effectiveTaskCode = useMemo(
-    () => resolveTaskCode(taskCode || summary?.code || "", branchName, tasks),
-    [taskCode, summary?.code, branchName, tasks],
+    () => resolveTaskCode(taskCode || matchingSummary?.code || "", branchName, tasks),
+    [taskCode, matchingSummary?.code, branchName, tasks],
   );
 
   const matchedLedgerTask = useMemo(
@@ -325,29 +346,33 @@ export function WorkBranchPage() {
       const succeededProjects =
         resultsArr.length > 0
           ? resultsArr.filter((r) => r.ok || r.existed).map((r) => r.project)
-          : selectedProjects;
+          : [];
 
       // Resolve effective task code for auto-tag & offline ledger
       const resolvedCode = resolveTaskCode(
-        taskCode.trim() || summary?.code || "",
+        taskCode.trim() || matchingSummary?.code || "",
         cleanBranch,
         useAppStore.getState().tasks,
       );
+      const validSummary =
+        summary &&
+        resolvedCode &&
+        (summary.code.toLowerCase() === resolvedCode.toLowerCase() ||
+          String(summary.card_id) === resolvedCode)
+          ? summary
+          : null;
 
       let appliedTagNames: string[] = [];
-      if (autoTag && (summary?.card_id || resolvedCode)) {
+      if (autoTag && succeededProjects.length > 0 && (validSummary?.card_id || resolvedCode)) {
         try {
           const cid =
-            summary?.card_id ||
+            validSummary?.card_id ||
             (await wtCall<number>("resolve_card_id", {
               task_or_card_id: resolvedCode || cleanBranch,
             }));
-          const tags =
-            matchedTags.length > 0
-              ? matchedTags
-              : await wtCall<MatchedTag[]>("match_tags_by_projects", {
-                  projects: succeededProjects.length > 0 ? succeededProjects : selectedProjects,
-                });
+          const tags = await wtCall<MatchedTag[]>("match_tags_by_projects", {
+            projects: succeededProjects,
+          });
           if (cid && Array.isArray(tags) && tags.length > 0) {
             await wtCall("set_card_tags_batch", { card_id: cid, tags });
             appliedTagNames = tags.map((t) => t.name);
@@ -364,7 +389,7 @@ export function WorkBranchPage() {
           .tasks.find((t) => t.code.toLowerCase() === resolvedCode.toLowerCase());
         await taskRecordBranch({
           code: resolvedCode,
-          name: summary?.name || latestMatch?.name || resolvedCode,
+          name: validSummary?.name || latestMatch?.name || resolvedCode,
           branch: cleanBranch,
           refBranch: cleanRef,
           repos: succeededProjects,
@@ -475,7 +500,16 @@ export function WorkBranchPage() {
               <TaskCodeSelect
                 tasks={tasks}
                 value={taskCode}
-                onChange={setTaskCode}
+                onChange={(val) => {
+                  setTaskCode(val);
+                  if (
+                    summary &&
+                    val.trim().toLowerCase() !== summary.code.toLowerCase() &&
+                    val.trim() !== String(summary.card_id)
+                  ) {
+                    setSummary(null);
+                  }
+                }}
                 onSelectTask={(t) => {
                   setTaskCode(t.code);
                   if (user && !querying) {
@@ -925,7 +959,7 @@ export function WorkBranchPage() {
 
       <TagsDialog
         open={tagsOpen}
-        cardIdOrCode={summary?.card_id || taskCode.trim()}
+        cardIdOrCode={matchingSummary?.card_id || taskCode.trim()}
         projects={selectedProjects}
         onClose={() => setTagsOpen(false)}
       />

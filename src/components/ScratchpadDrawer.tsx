@@ -86,11 +86,17 @@ export function ScratchpadDrawer({ open, onClose }: Props) {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        if (editingTabId) {
+          setEditingTabId(null);
+        } else {
+          onClose();
+        }
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, editingTabId]);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeId) || tabs[0],
@@ -291,7 +297,10 @@ export function ScratchpadDrawer({ open, onClose }: Props) {
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                      if (e.key === "Escape") setEditingTabId(null);
+                      if (e.key === "Escape") {
+                        e.stopPropagation();
+                        setEditingTabId(null);
+                      }
                     }}
                     className="w-20 rounded border border-blue-400 px-1 py-0 text-xs focus:outline-none"
                   />

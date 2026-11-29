@@ -5,6 +5,11 @@ import type { TaskBranchRecord, TaskRecord } from "./types";
 const constCache = new Map<string, unknown>();
 let membersCache: MemberOption[] | null = null;
 
+/** Clear cached backend constants & members after ApiConfig changes. */
+export function clearConstCache(): void {
+  constCache.clear();
+}
+
 export interface RawMember {
   memberName?: string;
   memberErp?: string;

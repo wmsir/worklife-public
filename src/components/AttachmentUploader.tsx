@@ -56,6 +56,11 @@ export function AttachmentUploader({
   >({});
 
   useEffect(() => {
+    setRows({
+      dev: { path: "", uploading: false },
+      design: { path: "", uploading: false },
+      test: { path: "", uploading: false },
+    });
     const target = String(cardIdOrCode || "").trim();
     if (!target) {
       setTaskDocsMap({});

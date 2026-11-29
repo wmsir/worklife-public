@@ -221,7 +221,9 @@ export function WorkLedgerPage() {
         startDate: t.startDate,
         planTestDate: t.planTestDate,
         releaseDate: t.releaseDate,
-        branch: t.branch,
+        branch: t.branches?.length
+          ? t.branches.map((b) => b.branch).filter(Boolean).join(", ")
+          : t.branch,
         repos: t.repos,
       }));
       const res = await api.pushSmartsheetWebhook(
@@ -283,6 +285,8 @@ export function WorkLedgerPage() {
         prev?.status !== "已发版"
       ) {
         toast.success(`已更新 [${code}]（发版日期早于今天，已自动标记为「已发版」）`);
+      } else if (patch.progress !== undefined) {
+        toast.success(`已更新 [${code}] 进度为 ${updated.progress ?? patch.progress}%`);
       } else {
         toast.success(`已更新 [${code}]`);
       }

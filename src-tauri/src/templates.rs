@@ -1,4 +1,6 @@
-use chrono::{Datelike, Duration, NaiveDate, Weekday};
+use chrono::{Duration, NaiveDate};
+#[cfg(test)]
+use chrono::{Datelike, Weekday};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,6 +12,7 @@ use crate::store::{
     atomic_write_json, atomic_write_json_unlocked, load_todos_from_root, meta_dir, now_iso,
     save_todos_to_root, Todo, FILE_LOCK,
 };
+use crate::worktime::calendar::is_cn_workday;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,13 +80,11 @@ fn templates_path(root: &Path) -> PathBuf {
     meta_dir(root).join("templates.json")
 }
 
-fn is_weekend(d: NaiveDate) -> bool {
-    matches!(d.weekday(), Weekday::Sat | Weekday::Sun)
-}
-
-fn next_workday_if_weekend(mut d: NaiveDate) -> NaiveDate {
-    while is_weekend(d) {
+fn next_workday_if_rest(mut d: NaiveDate) -> NaiveDate {
+    let mut guard = 0;
+    while !is_cn_workday(d) && guard < 60 {
         d += Duration::days(1);
+        guard += 1;
     }
     d
 }
@@ -92,17 +93,19 @@ pub fn add_offset_days(start: NaiveDate, offset: i32, workdays_only: bool) -> Na
     if !workdays_only {
         return start + Duration::days(offset as i64);
     }
-    let mut cur = next_workday_if_weekend(start);
+    let mut cur = next_workday_if_rest(start);
     if offset > 0 {
         for _ in 0..offset {
             cur += Duration::days(1);
-            cur = next_workday_if_weekend(cur);
+            cur = next_workday_if_rest(cur);
         }
     } else if offset < 0 {
         for _ in 0..(-offset) {
             cur -= Duration::days(1);
-            while is_weekend(cur) {
+            let mut guard = 0;
+            while !is_cn_workday(cur) && guard < 60 {
                 cur -= Duration::days(1);
+                guard += 1;
             }
         }
     }
@@ -116,7 +119,7 @@ pub fn expand_template_steps(
     let parsed = NaiveDate::parse_from_str(start_date_str.trim(), "%Y-%m-%d")
         .map_err(|e| format!("无效开始日期 {start_date_str}: {e}"))?;
     let base = if tmpl.workdays_only {
-        next_workday_if_weekend(parsed)
+        next_workday_if_rest(parsed)
     } else {
         parsed
     };
@@ -409,5 +412,13 @@ mod tests {
         // step 2 ("开发") starts 11-25 (W), duration 3 workdays -> ends 11-27 (F)
         assert_eq!(res.created[2].date.as_deref(), Some("2026-11-25"));
         assert!(res.created[2].title.contains("（共3天，至11-27）"));
+    }
+
+    #[test]
+    fn test_workdays_only_skips_2027_holiday_and_uses_in_lieu() {
+        // 2027-02-04 (Thu) + 1 workday -> skips 2027-02-05..2027-02-13 (Spring Festival) and lands on 2027-02-14 (Sun in-lieu workday)
+        let pre_holiday = NaiveDate::from_ymd_opt(2027, 2, 4).unwrap();
+        let next = add_offset_days(pre_holiday, 1, true);
+        assert_eq!(next, NaiveDate::from_ymd_opt(2027, 2, 14).unwrap());
     }
 }
