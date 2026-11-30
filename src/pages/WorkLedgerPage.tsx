@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Database,
   ExternalLink,
   FileEdit,
   FileCode2,
@@ -28,6 +29,7 @@ import { ApplyTemplateModal } from "../components/ApplyTemplateModal";
 import { DateBadge } from "../components/DateBadge";
 import { DatePicker, MonthPicker } from "../components/DatePicker";
 import { TaskProgressSlider } from "../components/TaskProgressSlider";
+import { TaskSqlCreateModal } from "../components/TaskSqlCreateModal";
 import { SegmentedTabs } from "../components/UiKit";
 import { api } from "../lib/api";
 import { formatMonthZh, isValidYmd, todayYmd } from "../lib/date";
@@ -77,6 +79,7 @@ export function WorkLedgerPage() {
   const [creating, setCreating] = useState(false);
 
   const [tplTask, setTplTask] = useState<TaskRecord | null>(null);
+  const [sqlTask, setSqlTask] = useState<TaskRecord | null>(null);
   const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [webhooks, setWebhooks] = useState<SmartsheetWebhookProfile[]>([]);
@@ -263,7 +266,9 @@ export function WorkLedgerPage() {
     setCreating(true);
     try {
       const created = await taskCreate(newCode.trim(), newName.trim());
-      toast.success(`已创建任务文件夹：${created.code}（含查询 SQL 与三套附件模板）`);
+      toast.success(
+        `已创建任务文件夹：${created.code}（含查询 SQL、DDL/DML 回滚目录与三套附件模板）`,
+      );
       setNewCode("");
       setNewName("");
       setNewOpen(false);
@@ -934,10 +939,18 @@ export function WorkLedgerPage() {
                         onClick={() =>
                           navigate(`/work/task/${encodeURIComponent(t.code)}?doc=sql`)
                         }
-                        title="直接打开专属查询 SQL 脚本"
+                        title="打开任务查询 SQL 脚本"
                         className="rounded-lg border border-gray-200 p-1.5 text-amber-600 hover:bg-amber-50"
                       >
                         <FileCode2 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSqlTask(t)}
+                        title="新建 DDL / DML 及对应回滚 SQL"
+                        className="rounded-lg border border-cyan-200/80 bg-cyan-50/50 p-1.5 text-cyan-700 hover:bg-cyan-100"
+                      >
+                        <Database className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
@@ -1116,6 +1129,24 @@ export function WorkLedgerPage() {
                           />
                         </span>
                       </div>
+                      <div className="mt-2 flex items-center justify-end gap-1.5 border-t border-slate-200/60 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setSqlTask(t)}
+                          className="inline-flex items-center gap-1 rounded-md border border-cyan-200 bg-white px-2 py-0.5 text-[10px] font-medium text-cyan-700 hover:bg-cyan-50"
+                        >
+                          <Database className="h-2.5 w-2.5" />
+                          <span>新建 SQL</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => api.taskOpenFolder(t.code).catch((e) => toast.error(String(e)))}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] text-slate-600 hover:bg-slate-100"
+                        >
+                          <FolderOpen className="h-2.5 w-2.5" />
+                          <span>目录</span>
+                        </button>
+                      </div>
                     </div>
                     );
                   })}
@@ -1172,8 +1203,10 @@ export function WorkLedgerPage() {
                 />
               </div>
               <div className="rounded-xl bg-slate-50 p-2.5 text-[11px] leading-relaxed text-slate-600">
-                自动生成：<code>需求描述.md</code>、专属 <code>查询脚本.sql</code>，以及{" "}
-                <code>附件/&#123;设计附件, 开发附件, 测试附件&#125;</code> 三套标准模板。
+                自动生成：<code>需求描述.md</code>、专属 <code>查询脚本.sql</code>、规范{" "}
+                <code>SQL/&#123;01_DDL, 02_DML, 03_回滚/&#123;DDL, DML&#125;&#125;</code>{" "}
+                变更目录，以及 <code>附件/&#123;设计附件, 开发附件, 测试附件&#125;</code>{" "}
+                三套标准模板。
               </div>
             </div>
             <div className="mt-5 flex justify-end gap-2">
@@ -1203,6 +1236,19 @@ export function WorkLedgerPage() {
         defaultProjectId="work"
         defaultStartDate={tplTask?.startDate || today}
         defaultTaskCode={tplTask?.code || ""}
+      />
+
+      <TaskSqlCreateModal
+        open={Boolean(sqlTask)}
+        task={sqlTask}
+        onClose={() => setSqlTask(null)}
+        onCreated={(res, openAfterCreate) => {
+          if (openAfterCreate && sqlTask) {
+            navigate(
+              `/work/task/${encodeURIComponent(sqlTask.code)}?file=${encodeURIComponent(res.forwardRelPath)}`,
+            );
+          }
+        }}
       />
 
       {syncModalOpen && (

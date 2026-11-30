@@ -1,11 +1,14 @@
-import { useCallback, useDeferredValue, useEffect, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Copy,
+  Database,
   ExternalLink,
   FileUp,
   FolderOpen,
+  FolderTree,
   GitBranch,
   GitMerge,
   Plus,
@@ -19,12 +22,36 @@ import { useShallow } from "zustand/react/shallow";
 import { confirmDialog } from "../components/ConfirmDialog";
 import { TencentDocPushModal } from "../components/TencentDocPushModal";
 import { TaskProgressSlider } from "../components/TaskProgressSlider";
+import { TaskSqlCreateModal } from "../components/TaskSqlCreateModal";
 import { api } from "../lib/api";
 import { todayYmd } from "../lib/date";
+import { findPairedSqlDoc } from "../lib/sqlTemplates";
 import { getTaskProgress, isTaskEffectivelyDone } from "../lib/taskFilter";
 import type { TaskWorkspaceDoc } from "../lib/types";
 import { getTaskBranches, shortRepoName } from "../lib/wtx";
 import { useAppStore } from "../store/appStore";
+
+const STRUCTURED_SQL_CATS = new Set([
+  "sql_ddl",
+  "sql_ddl_rollback",
+  "sql_dml",
+  "sql_dml_rollback",
+]);
+
+function sqlCategoryBadge(category: string): { text: string; cls: string } {
+  switch (category) {
+    case "sql_ddl":
+      return { text: "DDL", cls: "bg-blue-100 text-blue-700" };
+    case "sql_ddl_rollback":
+      return { text: "DDL回滚", cls: "bg-rose-100 text-rose-700" };
+    case "sql_dml":
+      return { text: "DML", cls: "bg-emerald-100 text-emerald-700" };
+    case "sql_dml_rollback":
+      return { text: "DML回滚", cls: "bg-amber-100 text-amber-800" };
+    default:
+      return { text: "查询SQL", cls: "bg-slate-200 text-slate-700" };
+  }
+}
 
 export function TaskMdPage() {
   const { code: rawCode = "" } = useParams();
@@ -32,6 +59,7 @@ export function TaskMdPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const docParam = (searchParams.get("doc") || "").trim().toLowerCase();
+  const fileParam = (searchParams.get("file") || "").trim();
   const { tasks, taskUpdate } = useAppStore(
     useShallow((s) => ({
       tasks: s.tasks,
@@ -50,7 +78,25 @@ export function TaskMdPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [tencentModalOpen, setTencentModalOpen] = useState(false);
+  const [sqlModalOpen, setSqlModalOpen] = useState(false);
   const deferredContent = useDeferredValue(content);
+
+  const baseDocs = useMemo(
+    () => docs.filter((d) => Boolean(d.relPath) && !STRUCTURED_SQL_CATS.has(d.category)),
+    [docs],
+  );
+  const structuredSqlDocs = useMemo(
+    () => docs.filter((d) => Boolean(d.relPath) && STRUCTURED_SQL_CATS.has(d.category)),
+    [docs],
+  );
+  const activeDoc = useMemo(
+    () => docs.find((d) => d.relPath === activeRelPath),
+    [docs, activeRelPath],
+  );
+  const pairedSqlDoc = useMemo(
+    () => findPairedSqlDoc(docs, activeDoc),
+    [docs, activeDoc],
+  );
 
   useEffect(() => {
     if (!code) return;
@@ -65,8 +111,9 @@ export function TaskMdPage() {
       .then(async ([txt, docList]) => {
         if (cancelled) return;
         setDocs(docList);
-        const preferredDoc =
-          docParam && docParam !== "req"
+        const preferredDoc = fileParam
+          ? docList.find((d) => d.relPath === fileParam)
+          : docParam && docParam !== "req"
             ? docList.find((d) => d.key === docParam && Boolean(d.relPath))
             : undefined;
         if (preferredDoc) {
@@ -94,7 +141,7 @@ export function TaskMdPage() {
     return () => {
       cancelled = true;
     };
-  }, [code, docParam]);
+  }, [code, docParam, fileParam]);
 
   const handleSave = useCallback(async () => {
     if (!code) return;
@@ -378,12 +425,11 @@ export function TaskMdPage() {
       </div>
 
       {/* 任务专属文档 / SQL / 附件模板切换栏 */}
-      {docs.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-4 py-2.5">
-          <span className="mr-1 text-[11px] font-medium text-gray-400">任务文档：</span>
-          {docs
-            .filter((d) => Boolean(d.relPath))
-            .map((doc) => {
+      <div className="space-y-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[11px] font-medium text-gray-400">任务文档：</span>
+            {baseDocs.map((doc) => {
               const active = doc.relPath === activeRelPath;
               return (
                 <button
@@ -412,8 +458,61 @@ export function TaskMdPage() {
                 </button>
               );
             })}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                api.taskOpenSubpath(code, "SQL").catch((e) => toast.error(String(e)))
+              }
+              title="打开任务 SQL/{01_DDL, 02_DML, 03_回滚} 目录"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+            >
+              <FolderTree className="h-3.5 w-3.5 text-slate-500" />
+              <span>SQL 目录</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSqlModalOpen(true)}
+              className="inline-flex items-center gap-1 rounded-lg border border-cyan-200 bg-cyan-50 px-2.5 py-1 text-[11px] font-medium text-cyan-800 hover:bg-cyan-100"
+            >
+              <Database className="h-3.5 w-3.5 text-cyan-700" />
+              <span>新建 DDL / DML</span>
+            </button>
+          </div>
         </div>
-      )}
+
+        {structuredSqlDocs.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
+            <span className="mr-1 text-[11px] font-medium text-slate-400">
+              变更脚本 (DDL/DML/回滚)：
+            </span>
+            {structuredSqlDocs.map((doc) => {
+              const active = doc.relPath === activeRelPath;
+              const badge = sqlCategoryBadge(doc.category);
+              return (
+                <button
+                  key={doc.key}
+                  type="button"
+                  onClick={() => void handleSwitchDoc(doc)}
+                  title={doc.relPath}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition ${
+                    active
+                      ? "border-blue-300 bg-blue-50 font-semibold text-blue-700"
+                      : "border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  <span className={`rounded px-1 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                    {badge.text}
+                  </span>
+                  <span className="font-mono">{doc.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* 左右分栏：编辑与预览（SQL 文件全宽代码编辑） */}
       {loading ? (
@@ -422,21 +521,49 @@ export function TaskMdPage() {
         </div>
       ) : activeExt === "sql" ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white">
-          <div className="flex items-center justify-between border-b border-gray-100 bg-gray-50 px-4 py-2 text-xs font-medium text-gray-500">
-            <span>SQL 查询脚本编辑区 · {activeRelPath}</span>
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard
-                  .writeText(content)
-                  .then(() => toast.success("已复制 SQL 脚本"))
-                  .catch(() => {});
-              }}
-              className="inline-flex items-center gap-1 rounded border border-gray-200 bg-white px-2 py-0.5 text-[11px] text-gray-600 hover:bg-gray-100"
-            >
-              <Copy className="h-3 w-3" />
-              <span>复制 SQL</span>
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 bg-gray-50 px-4 py-2 text-xs font-medium text-gray-600">
+            <div className="flex items-center gap-2">
+              {activeDoc && (
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                    sqlCategoryBadge(activeDoc.category).cls
+                  }`}
+                >
+                  {sqlCategoryBadge(activeDoc.category).text}
+                </span>
+              )}
+              <span className="font-mono text-xs text-slate-700">{activeRelPath}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {pairedSqlDoc && (
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchDoc(pairedSqlDoc)}
+                  title={`切换到配对脚本：${pairedSqlDoc.relPath}`}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
+                >
+                  <ArrowLeftRight className="h-3 w-3" />
+                  <span>
+                    {pairedSqlDoc.category.endsWith("_rollback")
+                      ? "切换对应回滚 SQL"
+                      : "切换对应正向 SQL"}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard
+                    .writeText(content)
+                    .then(() => toast.success("已复制 SQL 脚本"))
+                    .catch(() => {});
+                }}
+                className="inline-flex items-center gap-1 rounded border border-gray-200 bg-white px-2 py-0.5 text-[11px] text-gray-600 hover:bg-gray-100"
+              >
+                <Copy className="h-3 w-3" />
+                <span>复制 SQL</span>
+              </button>
+            </div>
           </div>
           <textarea
             value={content}
@@ -476,6 +603,21 @@ export function TaskMdPage() {
         initialTitle={task?.name ? `${code}-${task.name}` : `${code} 需求说明`}
         initialMarkdown={content}
         sourceLabel="任务需求描述"
+      />
+
+      <TaskSqlCreateModal
+        open={sqlModalOpen}
+        task={{ code, name: task?.name, sprint: task?.sprint }}
+        onClose={() => setSqlModalOpen(false)}
+        onCreated={(res, openAfterCreate) => {
+          setDocs(res.docs);
+          if (openAfterCreate) {
+            const targetDoc = res.docs.find((d) => d.relPath === res.forwardRelPath);
+            if (targetDoc) {
+              void handleSwitchDoc(targetDoc);
+            }
+          }
+        }}
       />
     </div>
   );

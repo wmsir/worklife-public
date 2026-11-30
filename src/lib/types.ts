@@ -310,6 +310,28 @@ export interface TaskWorkspaceDoc {
   ext: string;
 }
 
+export type TaskSqlChangeType = "ddl" | "dml";
+
+export interface CreateTaskSqlPairInput {
+  code: string;
+  sqlType: TaskSqlChangeType;
+  scriptName?: string;
+  tableName?: string;
+  dialect?: string;
+  forwardSql: string;
+  rollbackSql: string;
+  overwrite?: boolean;
+}
+
+export interface CreateTaskSqlPairResult {
+  sqlType: TaskSqlChangeType;
+  forwardRelPath: string;
+  rollbackRelPath: string;
+  forwardAbsPath: string;
+  rollbackAbsPath: string;
+  docs: TaskWorkspaceDoc[];
+}
+
 export interface CreateProjectTaskInput {
   projectId: string;
   parentRelPath?: string | null;

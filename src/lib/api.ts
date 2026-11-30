@@ -14,6 +14,8 @@ import type {
   CnDayInfo,
   Countdown,
   CreateProjectTaskInput,
+  CreateTaskSqlPairInput,
+  CreateTaskSqlPairResult,
   FinanceData,
   FinanceTransaction,
   Habit,
@@ -257,6 +259,21 @@ export const api = {
     invoke<string>("task_read_workspace_file", { code, relPath }),
   taskWriteWorkspaceFile: (code: string, relPath: string, content: string) =>
     invoke<void>("task_write_workspace_file", { code, relPath, content }),
+  taskCreateSqlPair: (input: CreateTaskSqlPairInput) =>
+    invoke<CreateTaskSqlPairResult>("task_create_sql_pair", {
+      input: {
+        code: input.code,
+        sqlType: input.sqlType,
+        scriptName: input.scriptName ?? "",
+        tableName: input.tableName ?? "",
+        dialect: input.dialect ?? "MySQL",
+        forwardSql: input.forwardSql,
+        rollbackSql: input.rollbackSql,
+        overwrite: input.overwrite ?? false,
+      },
+    }),
+  taskOpenSubpath: (code: string, relPath?: string | null) =>
+    invoke<void>("task_open_subpath", { code, relPath: relPath ?? null }),
   taskOpenFolder: (code: string) => invoke<void>("task_open_folder", { code }),
   taskOpenMd: (code: string) => invoke<void>("task_open_md", { code }),
   openDataRoot: () => invoke<void>("open_data_root"),

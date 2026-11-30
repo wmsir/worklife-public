@@ -715,6 +715,7 @@ export interface WorkReportQueryCache {
   startDate: string;
   endDate: string;
   roleName: string;
+  sprintFilter: string;
   checkRows: WorkCheckRowCache[];
   selectedIds: number[];
   queriedAt: string | null;
@@ -797,6 +798,7 @@ function createDefaultReportCache(): WorkReportQueryCache {
     startDate: month.start,
     endDate: month.end,
     roleName: "",
+    sprintFilter: "all",
     checkRows: [],
     selectedIds: [],
     queriedAt: null,
@@ -899,6 +901,7 @@ export const useWorkQueryCacheStore = create<WorkQueryCacheState>((set, get) => 
     set((state) => ({
       report: {
         ...state.report,
+        sprintFilter: "all",
         checkRows: [],
         selectedIds: [],
         queriedAt: null,

@@ -268,6 +268,8 @@ pub fn run() {
             tasks::task_get_workspace_docs,
             tasks::task_read_workspace_file,
             tasks::task_write_workspace_file,
+            tasks::task_create_sql_pair,
+            tasks::task_open_subpath,
             tasks::task_open_folder,
             tasks::task_open_md,
             tasks::open_data_root,

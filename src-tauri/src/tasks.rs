@@ -552,9 +552,14 @@ fn has_any_non_hidden_file(dir: &Path) -> bool {
     false
 }
 
-fn find_first_sql_file(dir: &Path) -> Option<(String, PathBuf)> {
+pub const SQL_DDL_REL_DIR: &str = "SQL/01_DDL";
+pub const SQL_DML_REL_DIR: &str = "SQL/02_DML";
+pub const SQL_DDL_ROLLBACK_REL_DIR: &str = "SQL/03_回滚/DDL";
+pub const SQL_DML_ROLLBACK_REL_DIR: &str = "SQL/03_回滚/DML";
+
+fn list_sql_files_in_dir(dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = fs::read_dir(dir) else {
-        return None;
+        return Vec::new();
     };
     let mut matches: Vec<(String, PathBuf)> = entries
         .flatten()
@@ -574,7 +579,11 @@ fn find_first_sql_file(dir: &Path) -> Option<(String, PathBuf)> {
         })
         .collect();
     matches.sort_by(|a, b| a.0.cmp(&b.0));
-    matches.into_iter().next()
+    matches
+}
+
+fn find_first_sql_file(dir: &Path) -> Option<(String, PathBuf)> {
+    list_sql_files_in_dir(dir).into_iter().next()
 }
 
 pub fn ensure_task_scaffold(dir: &Path, meta: &TaskScaffoldMeta<'_>, card_id: Option<i64>, status: &str, branch: &str) -> Result<(), String> {
@@ -583,9 +592,23 @@ pub fn ensure_task_scaffold(dir: &Path, meta: &TaskScaffoldMeta<'_>, card_id: Op
     let dev_dir = attach_root.join("开发附件");
     let test_dir = attach_root.join("测试附件");
 
-    for d in [&design_dir, &dev_dir, &test_dir] {
+    let sql_root = dir.join("SQL");
+    let sql_ddl_dir = sql_root.join("01_DDL");
+    let sql_dml_dir = sql_root.join("02_DML");
+    let sql_ddl_rb_dir = sql_root.join("03_回滚").join("DDL");
+    let sql_dml_rb_dir = sql_root.join("03_回滚").join("DML");
+
+    for d in [
+        &design_dir,
+        &dev_dir,
+        &test_dir,
+        &sql_ddl_dir,
+        &sql_dml_dir,
+        &sql_ddl_rb_dir,
+        &sql_dml_rb_dir,
+    ] {
         fs::create_dir_all(d)
-            .map_err(|e| format!("创建附件子目录失败 {}: {e}", d.display()))?;
+            .map_err(|e| format!("创建任务子目录失败 {}: {e}", d.display()))?;
     }
 
     let prefix = task_doc_prefix(meta.code, meta.name);
@@ -1272,6 +1295,34 @@ pub struct TaskWorkspaceDoc {
     pub ext: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTaskSqlPairInput {
+    pub code: String,
+    pub sql_type: String,
+    #[serde(default)]
+    pub script_name: String,
+    #[serde(default)]
+    pub table_name: String,
+    #[serde(default)]
+    pub dialect: String,
+    pub forward_sql: String,
+    pub rollback_sql: String,
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTaskSqlPairResult {
+    pub sql_type: String,
+    pub forward_rel_path: String,
+    pub rollback_rel_path: String,
+    pub forward_abs_path: String,
+    pub rollback_abs_path: String,
+    pub docs: Vec<TaskWorkspaceDoc>,
+}
+
 fn pick_preferred_attachment_files(dir: &Path) -> (Option<(String, PathBuf)>, Option<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return (None, None);
@@ -1363,6 +1414,28 @@ pub fn task_get_workspace_docs_in_root(
         });
     }
 
+    let structured_sql_dirs = [
+        ("sql_ddl", SQL_DDL_REL_DIR),
+        ("sql_ddl_rollback", SQL_DDL_ROLLBACK_REL_DIR),
+        ("sql_dml", SQL_DML_REL_DIR),
+        ("sql_dml_rollback", SQL_DML_ROLLBACK_REL_DIR),
+    ];
+    for (cat, rel_sub) in structured_sql_dirs {
+        let sub_dir = dir.join(rel_sub.replace('/', std::path::MAIN_SEPARATOR_STR));
+        for (fname, fpath) in list_sql_files_in_dir(&sub_dir) {
+            docs.push(TaskWorkspaceDoc {
+                key: format!("{cat}:{fname}"),
+                label: fname.clone(),
+                category: cat.to_string(),
+                rel_path: format!("{rel_sub}/{fname}"),
+                abs_path: fpath.to_string_lossy().to_string(),
+                dir_abs_path: sub_dir.to_string_lossy().to_string(),
+                upload_abs_path: fpath.to_string_lossy().to_string(),
+                ext: "sql".to_string(),
+            });
+        }
+    }
+
     let attach_categories = [
         ("design", "设计模板", "附件/设计附件"),
         ("dev", "开发模板", "附件/开发附件"),
@@ -1429,6 +1502,247 @@ pub fn task_read_workspace_file_in_root(
         return Err(format!("不支持在线读取的文件类型: .{ext}"));
     }
     fs::read_to_string(&target).map_err(|e| format!("读取任务文档失败: {e}"))
+}
+
+fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> &'a str {
+    let s_len = s.len();
+    let suf_len = suffix.len();
+    if s_len >= suf_len && s.is_char_boundary(s_len - suf_len) {
+        let tail = &s[s_len - suf_len..];
+        if tail.eq_ignore_ascii_case(suffix) {
+            return &s[..s_len - suf_len];
+        }
+    }
+    s
+}
+
+fn sanitize_sql_stem(raw: &str, tag_upper: &str) -> String {
+    let mut s = raw.trim();
+    s = strip_suffix_ci(s, ".sql");
+    s = strip_suffix_ci(s, "_rollback");
+    s = strip_suffix_ci(s, "-rollback");
+    s = strip_suffix_ci(s, "_回滚");
+    s = strip_suffix_ci(s, "-回滚");
+    let under_tag = format!("_{tag_upper}");
+    let dash_tag = format!("-{tag_upper}");
+    s = strip_suffix_ci(s, &under_tag);
+    s = strip_suffix_ci(s, &dash_tag);
+    let cleaned = crate::store::sanitize_fs_segment(&s.replace(char::is_whitespace, "_"));
+    let trimmed = cleaned.trim_matches(|c| c == '_' || c == '-' || c == '.');
+    trimmed.chars().take(48).collect()
+}
+
+fn has_leading_seq_prefix(s: &str) -> bool {
+    let mut digits = 0usize;
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            digits += 1;
+        } else {
+            return digits >= 2 && (ch == '_' || ch == '-');
+        }
+    }
+    false
+}
+
+fn next_sql_seq(dir: &Path) -> u32 {
+    let mut max_seq = 0u32;
+    for (fname, _) in list_sql_files_in_dir(dir) {
+        let digit_prefix: String = fname.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digit_prefix.len() >= 2 {
+            let rest = &fname[digit_prefix.len()..];
+            if rest.starts_with('_') || rest.starts_with('-') {
+                if let Ok(n) = digit_prefix.parse::<u32>() {
+                    max_seq = max_seq.max(n);
+                }
+            }
+        }
+    }
+    max_seq.saturating_add(1)
+}
+
+fn format_sql_document(
+    rec: &TaskRecord,
+    tag_upper: &str,
+    is_rollback: bool,
+    table_name: &str,
+    dialect: &str,
+    paired_rel_path: &str,
+    body: &str,
+) -> String {
+    let trimmed = body.trim();
+    if trimmed.starts_with("-- ===") || trimmed.starts_with("-- 任务编号:") {
+        return format!("{trimmed}\n");
+    }
+    let clean_dialect = if dialect.trim().is_empty() {
+        "MySQL"
+    } else {
+        dialect.trim()
+    };
+    let clean_table = if table_name.trim().is_empty() {
+        "未指定（见下方 SQL）"
+    } else {
+        table_name.trim()
+    };
+    let kind_label = if is_rollback {
+        format!("{tag_upper} 回滚脚本 ({clean_dialect})")
+    } else {
+        format!("正向 {tag_upper} 脚本 ({clean_dialect})")
+    };
+    let pair_label = if is_rollback { "对应正向" } else { "对应回滚" };
+    let created = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let sprint_val = if rec.sprint.trim().is_empty() {
+        "-"
+    } else {
+        rec.sprint.trim()
+    };
+    let name_val = if rec.name.trim().is_empty() {
+        "-"
+    } else {
+        rec.name.trim()
+    };
+    format!(
+        "-- ============================================================\n\
+-- 任务编号: {code}\n\
+-- 任务名称: {name}\n\
+-- 所属迭代: {sprint}\n\
+-- 脚本类型: {kind}\n\
+-- 涉及表名: {table}\n\
+-- {pair_label}: {pair_path}\n\
+-- 生成时间: {created}\n\
+-- ============================================================\n\n\
+{trimmed}\n",
+        code = rec.code.trim(),
+        name = name_val,
+        sprint = sprint_val,
+        kind = kind_label,
+        table = clean_table,
+        pair_label = pair_label,
+        pair_path = paired_rel_path,
+        created = created,
+    )
+}
+
+pub fn task_create_sql_pair_in_root(
+    root: &Path,
+    input: CreateTaskSqlPairInput,
+) -> Result<CreateTaskSqlPairResult, String> {
+    let sql_type = input.sql_type.trim().to_ascii_lowercase();
+    let (forward_sub, rollback_sub, tag_upper) = match sql_type.as_str() {
+        "ddl" => (SQL_DDL_REL_DIR, SQL_DDL_ROLLBACK_REL_DIR, "DDL"),
+        "dml" => (SQL_DML_REL_DIR, SQL_DML_ROLLBACK_REL_DIR, "DML"),
+        _ => return Err("SQL 类型仅支持 ddl 或 dml".to_string()),
+    };
+
+    if input.forward_sql.trim().is_empty() {
+        return Err(format!("正向 {tag_upper} SQL 内容不能为空"));
+    }
+    if input.rollback_sql.trim().is_empty() {
+        return Err(format!("{tag_upper} 回滚 SQL 内容不能为空"));
+    }
+
+    let tdir = tasks_root_dir(root);
+    let (dir, folder_name) = find_task_dir(&tdir, &input.code)
+        .ok_or_else(|| format!("未找到任务目录: {}", input.code))?;
+    let mut rec = read_or_init_task_json(&dir, &folder_name)?;
+    let meta = TaskScaffoldMeta {
+        code: &rec.code,
+        name: &rec.name,
+        sprint: &rec.sprint,
+        start_date: &rec.start_date,
+        plan_test_date: &rec.plan_test_date,
+        release_date: &rec.release_date,
+    };
+    ensure_task_scaffold(&dir, &meta, rec.card_id, &rec.status, &rec.branch)?;
+
+    let forward_dir = dir.join(forward_sub.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let prefix = task_doc_prefix(&rec.code, &rec.name);
+    let mut topic = sanitize_sql_stem(&input.script_name, tag_upper);
+    if topic.is_empty() {
+        topic = sanitize_sql_stem(&input.table_name, tag_upper);
+    }
+
+    let raw_base = if !topic.is_empty() && has_leading_seq_prefix(&topic) {
+        topic
+    } else {
+        let seq = next_sql_seq(&forward_dir);
+        if topic.is_empty() {
+            format!("{seq:02}_{prefix}")
+        } else if !prefix.is_empty()
+            && topic
+                .to_ascii_lowercase()
+                .contains(&prefix.to_ascii_lowercase())
+        {
+            format!("{seq:02}_{topic}")
+        } else {
+            format!("{seq:02}_{prefix}_{topic}")
+        }
+    };
+    let base_stem: String = raw_base
+        .chars()
+        .take(68)
+        .collect::<String>()
+        .trim_end_matches(|c| c == '_' || c == '-' || c == '.')
+        .to_string();
+    let final_stem = if base_stem.is_empty() {
+        format!("{:02}_{prefix}", next_sql_seq(&forward_dir))
+    } else {
+        base_stem
+    };
+
+    let forward_fname = format!("{final_stem}_{tag_upper}.sql");
+    let rollback_fname = format!("{final_stem}_{tag_upper}_rollback.sql");
+    let forward_rel = format!("{forward_sub}/{forward_fname}");
+    let rollback_rel = format!("{rollback_sub}/{rollback_fname}");
+
+    let (forward_path, forward_norm) = crate::project_fs::resolve_safe_subpath(&dir, &forward_rel)?;
+    let (rollback_path, rollback_norm) =
+        crate::project_fs::resolve_safe_subpath(&dir, &rollback_rel)?;
+
+    if !input.overwrite && (forward_path.exists() || rollback_path.exists()) {
+        return Err(format!(
+            "SQL 脚本已存在：{forward_norm}，请修改脚本名称或勾选「覆盖同名文件」"
+        ));
+    }
+
+    let forward_content = format_sql_document(
+        &rec,
+        tag_upper,
+        false,
+        &input.table_name,
+        &input.dialect,
+        &rollback_norm,
+        &input.forward_sql,
+    );
+    let rollback_content = format_sql_document(
+        &rec,
+        tag_upper,
+        true,
+        &input.table_name,
+        &input.dialect,
+        &forward_norm,
+        &input.rollback_sql,
+    );
+
+    atomic_write_text(&forward_path, &forward_content)?;
+    atomic_write_text(&rollback_path, &rollback_content)?;
+
+    let now = now_iso();
+    rec.history.push(TaskHistoryItem {
+        at: now.clone(),
+        event: format!("创建 {tag_upper} 及回滚脚本: {forward_fname}"),
+    });
+    rec.updated_at = now;
+    atomic_write_json(&dir.join("task.json"), &rec)?;
+
+    let docs = task_get_workspace_docs_in_root(root, &rec.code)?;
+    Ok(CreateTaskSqlPairResult {
+        sql_type,
+        forward_rel_path: forward_norm,
+        rollback_rel_path: rollback_norm,
+        forward_abs_path: forward_path.to_string_lossy().to_string(),
+        rollback_abs_path: rollback_path.to_string_lossy().to_string(),
+        docs,
+    })
 }
 
 pub fn task_write_workspace_file_in_root(
@@ -1530,6 +1844,50 @@ pub fn task_write_workspace_file(
 ) -> Result<(), String> {
     let root = data_root_dir(&app)?;
     task_write_workspace_file_in_root(&root, &code, &rel_path, content)
+}
+
+#[tauri::command]
+pub fn task_create_sql_pair(
+    app: AppHandle,
+    input: CreateTaskSqlPairInput,
+) -> Result<CreateTaskSqlPairResult, String> {
+    let root = data_root_dir(&app)?;
+    task_create_sql_pair_in_root(&root, input)
+}
+
+#[tauri::command]
+pub fn task_open_subpath(
+    app: AppHandle,
+    code: String,
+    rel_path: Option<String>,
+) -> Result<(), String> {
+    let root = data_root_dir(&app)?;
+    let tdir = tasks_root_dir(&root);
+    let (dir, folder_name) = find_task_dir(&tdir, &code)
+        .ok_or_else(|| format!("未找到任务目录: {code}"))?;
+    let rec = read_or_init_task_json(&dir, &folder_name)?;
+    let meta = TaskScaffoldMeta {
+        code: &rec.code,
+        name: &rec.name,
+        sprint: &rec.sprint,
+        start_date: &rec.start_date,
+        plan_test_date: &rec.plan_test_date,
+        release_date: &rec.release_date,
+    };
+    ensure_task_scaffold(&dir, &meta, rec.card_id, &rec.status, &rec.branch)?;
+    let target = match rel_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sub) => {
+            let (p, _) = crate::project_fs::resolve_safe_subpath(&dir, sub)?;
+            p
+        }
+        None => dir,
+    };
+    if !target.exists() {
+        return Err(format!("路径不存在: {}", target.display()));
+    }
+    app.opener()
+        .open_path(target.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| format!("打开路径失败: {e}"))
 }
 
 #[tauri::command]
@@ -2110,5 +2468,175 @@ mod tests {
         let (code, name) = infer_code_and_name_from_folder("TASK-1-01_子任务碰撞测试");
         assert_eq!(code, "TASK-1-01");
         assert_eq!(name, "子任务碰撞测试");
+    }
+
+    #[test]
+    fn test_task_scaffold_and_create_sql_pair_ddl_dml_rollback() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+
+        tasks_sync_in_root(
+            root,
+            vec![TaskSyncItem {
+                code: "TASK-SQL-01".into(),
+                card_id: Some(901),
+                name: Some("订单表结构与字典初始化".into()),
+                sprint: Some("20261218常规版本".into()),
+                sprint_start: Some("2026-11-25".into()),
+                sprint_end: Some("2026-12-18".into()),
+                plan_test_date: None,
+            }],
+        )
+        .unwrap();
+
+        let (task_dir, _) = find_task_dir(&tasks_root_dir(root), "TASK-SQL-01").unwrap();
+        assert!(task_dir.join("SQL").join("01_DDL").is_dir());
+        assert!(task_dir.join("SQL").join("02_DML").is_dir());
+        assert!(task_dir.join("SQL").join("03_回滚").join("DDL").is_dir());
+        assert!(task_dir.join("SQL").join("03_回滚").join("DML").is_dir());
+
+        // 1. Create DDL + Rollback pair
+        let ddl1 = task_create_sql_pair_in_root(
+            root,
+            CreateTaskSqlPairInput {
+                code: "TASK-SQL-01".into(),
+                sql_type: "ddl".into(),
+                script_name: "add_order_channel".into(),
+                table_name: "t_biz_order".into(),
+                dialect: "MySQL".into(),
+                forward_sql: "ALTER TABLE t_biz_order ADD COLUMN channel VARCHAR(32) COMMENT '渠道';".into(),
+                rollback_sql: "ALTER TABLE t_biz_order DROP COLUMN channel;".into(),
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ddl1.forward_rel_path,
+            "SQL/01_DDL/01_TASK-SQL-01_add_order_channel_DDL.sql"
+        );
+        assert_eq!(
+            ddl1.rollback_rel_path,
+            "SQL/03_回滚/DDL/01_TASK-SQL-01_add_order_channel_DDL_rollback.sql"
+        );
+
+        let ddl_fwd_text =
+            task_read_workspace_file_in_root(root, "TASK-SQL-01", &ddl1.forward_rel_path).unwrap();
+        assert!(ddl_fwd_text.contains("ALTER TABLE t_biz_order ADD COLUMN channel"));
+        assert!(ddl_fwd_text.contains("对应回滚: SQL/03_回滚/DDL/01_TASK-SQL-01_add_order_channel_DDL_rollback.sql"));
+        let ddl_rb_text =
+            task_read_workspace_file_in_root(root, "TASK-SQL-01", &ddl1.rollback_rel_path).unwrap();
+        assert!(ddl_rb_text.contains("ALTER TABLE t_biz_order DROP COLUMN channel;"));
+        assert!(ddl_rb_text.contains("对应正向: SQL/01_DDL/01_TASK-SQL-01_add_order_channel_DDL.sql"));
+
+        // 2. Second DDL auto-increments sequence to 02_
+        let ddl2 = task_create_sql_pair_in_root(
+            root,
+            CreateTaskSqlPairInput {
+                code: "TASK-SQL-01".into(),
+                sql_type: "ddl".into(),
+                script_name: "idx_channel".into(),
+                table_name: "t_biz_order".into(),
+                dialect: "MySQL".into(),
+                forward_sql: "CREATE INDEX idx_order_channel ON t_biz_order (channel);".into(),
+                rollback_sql: "DROP INDEX idx_order_channel ON t_biz_order;".into(),
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        assert!(ddl2.forward_rel_path.starts_with("SQL/01_DDL/02_"));
+        assert!(ddl2.rollback_rel_path.starts_with("SQL/03_回滚/DDL/02_"));
+
+        // 3. Create DML + Rollback pair
+        let dml1 = task_create_sql_pair_in_root(
+            root,
+            CreateTaskSqlPairInput {
+                code: "TASK-SQL-01".into(),
+                sql_type: "dml".into(),
+                script_name: "init_dict".into(),
+                table_name: "t_sys_dict".into(),
+                dialect: "MySQL".into(),
+                forward_sql: "INSERT INTO t_sys_dict (dict_code, dict_name) VALUES ('CH_APP', '移动端');".into(),
+                rollback_sql: "DELETE FROM t_sys_dict WHERE dict_code = 'CH_APP';".into(),
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            dml1.forward_rel_path,
+            "SQL/02_DML/01_TASK-SQL-01_init_dict_DML.sql"
+        );
+        assert_eq!(
+            dml1.rollback_rel_path,
+            "SQL/03_回滚/DML/01_TASK-SQL-01_init_dict_DML_rollback.sql"
+        );
+
+        // 4. Duplicate explicit sequence name blocked unless overwrite=true
+        let dup_err = task_create_sql_pair_in_root(
+            root,
+            CreateTaskSqlPairInput {
+                code: "TASK-SQL-01".into(),
+                sql_type: "dml".into(),
+                script_name: "01_TASK-SQL-01_init_dict".into(),
+                table_name: "t_sys_dict".into(),
+                dialect: "MySQL".into(),
+                forward_sql: "INSERT INTO t_sys_dict (dict_code) VALUES ('CH_WEB');".into(),
+                rollback_sql: "DELETE FROM t_sys_dict WHERE dict_code = 'CH_WEB';".into(),
+                overwrite: false,
+            },
+        );
+        assert!(dup_err.is_err());
+
+        let overwrite_ok = task_create_sql_pair_in_root(
+            root,
+            CreateTaskSqlPairInput {
+                code: "TASK-SQL-01".into(),
+                sql_type: "dml".into(),
+                script_name: "01_TASK-SQL-01_init_dict".into(),
+                table_name: "t_sys_dict".into(),
+                dialect: "MySQL".into(),
+                forward_sql: "INSERT INTO t_sys_dict (dict_code) VALUES ('CH_WEB');".into(),
+                rollback_sql: "DELETE FROM t_sys_dict WHERE dict_code = 'CH_WEB';".into(),
+                overwrite: true,
+            },
+        )
+        .unwrap();
+        let dml_after =
+            task_read_workspace_file_in_root(root, "TASK-SQL-01", &overwrite_ok.forward_rel_path)
+                .unwrap();
+        assert!(dml_after.contains("CH_WEB"));
+
+        // 5. Workspace docs expose all 4 structured SQL categories
+        let cats: Vec<_> = overwrite_ok.docs.iter().map(|d| d.category.as_str()).collect();
+        assert!(cats.contains(&"sql_ddl"));
+        assert!(cats.contains(&"sql_ddl_rollback"));
+        assert!(cats.contains(&"sql_dml"));
+        assert!(cats.contains(&"sql_dml_rollback"));
+
+        // 6. Invalid sql_type or empty SQL rejected
+        assert!(task_create_sql_pair_in_root(
+            root,
+            CreateTaskSqlPairInput {
+                code: "TASK-SQL-01".into(),
+                sql_type: "drop_all".into(),
+                script_name: "bad".into(),
+                table_name: "".into(),
+                dialect: "MySQL".into(),
+                forward_sql: "SELECT 1;".into(),
+                rollback_sql: "SELECT 1;".into(),
+                overwrite: false,
+            }
+        )
+        .is_err());
+
+        // 7. History updated in task.json
+        let tasks = tasks_list_in_root(root).unwrap();
+        assert!(tasks[0]
+            .history
+            .iter()
+            .any(|h| h.event.contains("创建 DDL 及回滚脚本")));
+        assert!(tasks[0]
+            .history
+            .iter()
+            .any(|h| h.event.contains("创建 DML 及回滚脚本")));
     }
 }
