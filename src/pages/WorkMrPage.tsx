@@ -8,6 +8,7 @@ import {
   ExternalLink,
   GitBranch,
   GitMerge,
+  KeyRound,
   Loader2,
   Plus,
   RotateCcw,
@@ -23,7 +24,7 @@ import { confirmDialog } from "../components/ConfirmDialog";
 import { MemberSelect } from "../components/MemberSelect";
 import { TagsDialog } from "../components/TagsDialog";
 import { TaskCodeSelect } from "../components/TaskCodeSelect";
-import { api, wtCall } from "../lib/api";
+import { api, onLoginSucceeded, wtCall } from "../lib/api";
 import type { TaskBranchRecord } from "../lib/types";
 import {
   appendTaskMd,
@@ -172,6 +173,44 @@ export function WorkMrPage() {
   const [merging, setMerging] = useState(false);
 
   const [tagsOpen, setTagsOpen] = useState(false);
+  const [auth401Notice, setAuth401Notice] = useState<string | null>(null);
+  const [syncingCoding, setSyncingCoding] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    onLoginSucceeded(() => {
+      if (active) {
+        setAuth401Notice(null);
+        setSyncingCoding(false);
+      }
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const handleSyncCodingAuth = async () => {
+    setSyncingCoding(true);
+    try {
+      const res = await api.syncCodingSession(false);
+      if (res.opened) {
+        toast.info("已打开代码库(Coding)授权窗口，如已登录将自动同步并关闭；若跳到登录页请重新扫码。");
+      } else {
+        toast.error(`无法连接 DevOps 代码库：${res.probe.message}`);
+      }
+    } catch (err) {
+      toast.error(`打开代码库授权窗口失败: ${String(err)}`);
+    } finally {
+      setSyncingCoding(false);
+    }
+  };
 
   useEffect(() => {
     getConst<string>("DEFAULT_TEMPLATE_MR")
@@ -407,6 +446,7 @@ export function WorkMrPage() {
       }
     }
     setRows(initialRows);
+    setAuth401Notice(null);
     setSubmitting(true);
 
     try {
@@ -428,6 +468,9 @@ export function WorkMrPage() {
             const idx = Number(args[0]);
             const statusText = String(args[1] ?? "");
             const url = String(args[2] ?? "");
+            if (statusText.includes("401")) {
+              setAuth401Notice(statusText);
+            }
             const ridMatch = url.match(/\/(?:merges|reviews)\/(\d+)/);
             setRows((prev) =>
               prev.map((r, i) =>
@@ -610,7 +653,11 @@ export function WorkMrPage() {
         }
       }
     } catch (e) {
-      toast.error(`提交 MR 失败: ${String(e)}`);
+      const errMsg = String(e);
+      if (errMsg.includes("401")) {
+        setAuth401Notice(errMsg);
+      }
+      toast.error(`提交 MR 失败: ${errMsg}`);
     } finally {
       setSubmitting(false);
     }
@@ -682,10 +729,17 @@ export function WorkMrPage() {
           );
         }
       } else {
+        if (String(msg).includes("401")) {
+          setAuth401Notice(String(msg));
+        }
         toast.error(`一键通过未完全成功: ${msg}`);
       }
     } catch (e) {
-      toast.error(`执行一键通过合并异常: ${String(e)}`);
+      const errMsg = String(e);
+      if (errMsg.includes("401")) {
+        setAuth401Notice(errMsg);
+      }
+      toast.error(`执行一键通过合并异常: ${errMsg}`);
     } finally {
       setMerging(false);
     }
@@ -709,18 +763,71 @@ export function WorkMrPage() {
             批量提交多仓库多环境合并请求，支持单证打印一键加自己为评审人 → 通过 → 合并、自动打标签与离线台账记录。
           </p>
         </div>
-        {derivedTaskCode && (
-          <button
-            type="button"
-            disabled={!user}
-            onClick={() => setTagsOpen(true)}
-            className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
-          >
-            <Tag className="h-3.5 w-3.5" />
-            <span>手动打标签 ({derivedTaskCode})</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {user && (
+            <button
+              type="button"
+              disabled={syncingCoding}
+              onClick={() => void handleSyncCodingAuth()}
+              title="打开 /codingRoot/ 同步代码库 (Git/MR) 会话 Cookie，解决 401 未授权"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+            >
+              {syncingCoding ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <KeyRound className="h-3.5 w-3.5" />
+              )}
+              <span>同步代码库授权</span>
+            </button>
+          )}
+          {derivedTaskCode && (
+            <button
+              type="button"
+              disabled={!user}
+              onClick={() => setTagsOpen(true)}
+              className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+            >
+              <Tag className="h-3.5 w-3.5" />
+              <span>手动打标签 ({derivedTaskCode})</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {auth401Notice && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-semibold text-rose-900">
+                代码库接口返回 HTTP 401（Coding / WebAPI 未授权或子会话过期）
+              </div>
+              <p className="break-words text-[11px] text-rose-700">
+                {auth401Notice}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={syncingCoding}
+              onClick={() => void handleSyncCodingAuth()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-rose-700 disabled:opacity-50"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>一键同步代码库(Git)授权</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuth401Notice(null)}
+              className="rounded-lg p-1 text-rose-500 hover:bg-rose-100"
+              title="关闭提示"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {!user && (
         <div className="flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">

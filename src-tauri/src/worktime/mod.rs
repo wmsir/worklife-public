@@ -1487,4 +1487,188 @@ mod tests {
         let in_lieu = chrono::NaiveDate::from_ymd_opt(2027, 2, 14).unwrap();
         assert!(calendar::is_cn_workday(in_lieu));
     }
+
+    #[test]
+    fn test_cookie_jar_path_domain_matching_and_set_cookie_merge() {
+        let mut cookies = vec![
+            CookieRec {
+                name: "SESSION".into(),
+                value: "root_sess".into(),
+                domain: "9.0.16.159".into(),
+                path: "/".into(),
+            },
+            CookieRec {
+                name: "SESSION".into(),
+                value: "webapi_sess".into(),
+                domain: "9.0.16.159".into(),
+                path: "/devops-api/webapi".into(),
+            },
+            CookieRec {
+                name: "OTHER_HOST".into(),
+                value: "secret".into(),
+                domain: "10.0.0.1".into(),
+                path: "/".into(),
+            },
+        ];
+
+        // On /devops-api/webapi/..., more-specific path cookie MUST come first and other host MUST NOT leak
+        let webapi_hdr = client::cookie_header_for_url_slice(
+            &cookies,
+            "http://9.0.16.159:8880/devops-api/webapi/projects/NOAT/b108-noat-contractcenter/compare/UAT...DEV/info",
+            "9.0.16.159",
+        );
+        assert_eq!(webapi_hdr, "SESSION=webapi_sess; SESSION=root_sess");
+
+        // On /devops-api/arch/..., /devops-api/webapi cookie MUST NOT be sent
+        let arch_hdr = client::cookie_header_for_url_slice(
+            &cookies,
+            "http://9.0.16.159:8880/devops-api/arch/api/v1/user/info?appCode=arch",
+            "9.0.16.159",
+        );
+        assert_eq!(arch_hdr, "SESSION=root_sess");
+
+        // Parse Set-Cookie upsert & delete
+        let req_u = reqwest::Url::parse("http://9.0.16.159:8880/devops-api/webapi/mergeRequests").unwrap();
+        let u1 = client::parse_set_cookie_header(
+            "coding_sid=fresh_42; Path=/devops-api/webapi; HttpOnly",
+            &req_u,
+        )
+        .unwrap();
+        let u2 = client::parse_set_cookie_header(
+            "SESSION=deleted; Path=/devops-api/webapi; Max-Age=0",
+            &req_u,
+        )
+        .unwrap();
+        assert!(client::merge_cookies_in_place(&mut cookies, &[u1, u2]));
+
+        let after_hdr = client::cookie_header_for_url_slice(
+            &cookies,
+            "http://9.0.16.159:8880/devops-api/webapi/projects/NOAT/b108-noat-contractcenter/compare/UAT...DEV/info",
+            "9.0.16.159",
+        );
+        assert_eq!(after_hdr, "coding_sid=fresh_42; SESSION=root_sess");
+    }
+
+    #[test]
+    fn test_webapi_401_auto_recovers_via_coding_root_sso_redirect_and_set_cookie() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+
+            let srv = tokio::spawn(async move {
+                // Sequence:
+                // 1. GET /devops-api/webapi/projects/NOAT/b108-noat-contractcenter/compare/UAT...XA_NOAT-0005451-MENG-UAT/info (no coding_sid -> 401 empty body)
+                // 2. GET /codingRoot/ -> 302 Location: /codingRoot/callback + Set-Cookie: coding_sid=sso_ok; Path=/devops-api/webapi
+                // 3. GET /codingRoot/callback -> 200 OK
+                // 4. GET /devops-api/webapi/mergeRequests?... (with coding_sid=sso_ok -> 200 [])
+                // 5. Retry GET /devops-api/webapi/projects/NOAT/b108-noat-contractcenter/compare/UAT...XA_NOAT-0005451-MENG-UAT/info (with coding_sid=sso_ok -> 200)
+                for _ in 0..5 {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break None;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(pos + 4);
+                        }
+                    };
+                    let Some(hend) = header_end else { continue };
+                    let hdr = String::from_utf8_lossy(&buf[..hend]).to_string();
+                    let req_line = hdr.lines().next().unwrap_or("").trim().to_string();
+                    let cookie = hdr
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            if k.eq_ignore_ascii_case("cookie") {
+                                Some(v.trim().to_string())
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or_default();
+
+                    let resp = if req_line.contains("/compare/UAT...XA_NOAT-0005451-MENG-UAT/info") {
+                        if cookie.contains("coding_sid=sso_ok") {
+                            let body = r#"{"hasNewCode":true,"newCommitId":"aaa111","oldCommitId":"bbb222"}"#;
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                        } else {
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .to_string()
+                        }
+                    } else if req_line.starts_with("GET /codingRoot/ ") {
+                        "HTTP/1.1 302 Found\r\nLocation: /codingRoot/callback\r\nSet-Cookie: coding_sid=sso_ok; Path=/devops-api/webapi\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    } else if req_line.starts_with("GET /codingRoot/callback ") {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                            .to_string()
+                    } else if req_line.contains("/devops-api/webapi/mergeRequests") {
+                        if cookie.contains("coding_sid=sso_ok") {
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
+                                .to_string()
+                        } else {
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .to_string()
+                        }
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    };
+
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                }
+            });
+
+            let engine = WorktimeEngine::with_host_and_cookies(
+                &addr.to_string(),
+                26,
+                vec![CookieRec {
+                    name: "SESSION".into(),
+                    value: "portal_ok".into(),
+                    domain: "127.0.0.1".into(),
+                    path: "/".into(),
+                }],
+            );
+
+            let diff = git_mr::get_branch_diff(
+                &engine,
+                None,
+                "NOAT/b108-noat-contractcenter",
+                "XA_NOAT-0005451-MENG-UAT",
+                "UAT",
+            )
+            .await
+            .unwrap();
+            assert_eq!(diff["hasNewCode"], json!(true));
+            assert_eq!(diff["newCommitId"], json!("aaa111"));
+
+            // Verify new coding_sid cookie was persisted in engine state
+            let final_hdr = engine
+                .cookie_header_for_url(&format!(
+                    "http://{addr}/devops-api/webapi/projects/NOAT/b108-noat-contractcenter/reviews"
+                ))
+                .await;
+            assert!(final_hdr.contains("coding_sid=sso_ok"));
+            assert!(final_hdr.contains("SESSION=portal_ok"));
+
+            srv.await.unwrap();
+        });
+    }
 }

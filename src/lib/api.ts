@@ -281,6 +281,8 @@ export const api = {
   // Auth & Worktime Engine
   openLoginWindow: (force = false) =>
     invoke<LoginWindowResult>("open_login_window", { force }),
+  syncCodingSession: (force = false) =>
+    invoke<LoginWindowResult>("sync_coding_session", { force }),
   closeLoginWindow: () => invoke<boolean>("close_login_window"),
   captureLoginCookies: () => invoke<WhoamiResult>("capture_login_cookies"),
   setCookieString: (cookieStr: string) => invoke<WhoamiResult>("set_cookie_string", { s: cookieStr }),

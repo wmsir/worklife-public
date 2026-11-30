@@ -69,7 +69,7 @@ pub async fn create_branch(
             &[("project", &api_proj)],
             None,
             Some(&payload),
-            false,
+            true,
             15,
         )
         .await?;
@@ -133,6 +133,7 @@ pub async fn execute_create_branch(
             }
         };
         log_line(app, format!("{SPACE_INDENT}📝 [{proj_name}] -> {status}"));
+        let hit_401 = !ok && status.contains("401");
         results.push(json!({
             "project": project,
             "project_name": proj_name,
@@ -147,6 +148,13 @@ pub async fn execute_create_branch(
                 "update_status_cb",
                 vec![json!(idx), json!(status)],
             );
+        }
+        if hit_401 {
+            log_line(
+                app,
+                "⚠️ 检测到代码库接口返回 401 未授权，已停止后续仓库操作；请点击「同步代码库授权」或重新登录后重试。",
+            );
+            break;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -170,7 +178,7 @@ pub async fn get_branch_diff(
             &[("project", &api_proj), ("dest", dest), ("src", src)],
             None,
             None,
-            false,
+            true,
             15,
         )
         .await?;
@@ -192,7 +200,7 @@ pub async fn get_commit_msg(
             &[("project", &api_proj), ("dest", dest), ("src", src)],
             None,
             None,
-            false,
+            true,
             15,
         )
         .await?;
@@ -561,12 +569,18 @@ pub async fn submit_mr(
             &[("project", &api_proj)],
             None,
             Some(&payload),
-            false,
+            true,
             timeout,
             max_retries,
             false,
         )
         .await?;
+    if status == 401 {
+        return Err(
+            "提交 MR 失败 HTTP 401（代码库 Coding/WebAPI 会话未授权或已过期，请点击「同步代码库授权」或在左侧栏重新登录后重试）"
+                .to_string(),
+        );
+    }
     if status == 404 {
         return Err(format!("工程 {project} 的 {src} 分支不存在!"));
     }
@@ -584,7 +598,7 @@ pub async fn submit_mr(
 
 pub async fn get_all_mrs(engine: &WorktimeEngine, app: Option<&AppHandle>) -> Result<(), String> {
     let (_, data) = engine
-        .call_endpoint_json(app, "mr_list_open", &[], None, None, false, 15)
+        .call_endpoint_json(app, "mr_list_open", &[], None, None, true, 15)
         .await?;
     if let Some(reviews) = data.as_array() {
         let mut st = engine.state.write().await;
@@ -703,7 +717,16 @@ pub async fn execute_submit_mr(
         }
     }
 
-    let _ = get_all_mrs(engine, app).await;
+    if let Err(err) = get_all_mrs(engine, app).await {
+        if err.contains("401") {
+            log_line(app, format!("❌ 预检代码库 MR 列表返回 401，已中止批量提交：{err}"));
+            return Err(err);
+        }
+        log_line(
+            app,
+            format!("⚠️ 预加载已有 MR 列表提示（将继续尝试逐仓库提交）: {err}"),
+        );
+    }
     let mut mr_results: Vec<Value> = Vec::new();
     let mut total_idx: usize = 0;
 

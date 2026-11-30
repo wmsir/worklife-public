@@ -9,6 +9,7 @@ import {
   FolderOpen,
   GitBranch,
   GitMerge,
+  KeyRound,
   Loader2,
   Plus,
   Save,
@@ -16,12 +17,13 @@ import {
   Square,
   Tag,
   Trash2,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { TagsDialog } from "../components/TagsDialog";
 import { TaskCodeSelect } from "../components/TaskCodeSelect";
-import { api, wtCall } from "../lib/api";
+import { api, onLoginSucceeded, wtCall } from "../lib/api";
 import {
   appendTaskMd,
   getTaskBranches,
@@ -99,6 +101,44 @@ export function WorkBranchPage() {
   const [creating, setCreating] = useState(false);
   const [rowsStatus, setRowsStatus] = useState<BranchRowStatus[]>([]);
   const [tagsOpen, setTagsOpen] = useState(false);
+  const [auth401Notice, setAuth401Notice] = useState<string | null>(null);
+  const [syncingCoding, setSyncingCoding] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    onLoginSucceeded(() => {
+      if (active) {
+        setAuth401Notice(null);
+        setSyncingCoding(false);
+      }
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const handleSyncCodingAuth = async () => {
+    setSyncingCoding(true);
+    try {
+      const res = await api.syncCodingSession(false);
+      if (res.opened) {
+        toast.info("已打开代码库(Coding)授权窗口，完成验证后将自动同步并关闭。");
+      } else {
+        toast.error(`无法连接 DevOps 代码库：${res.probe.message}`);
+      }
+    } catch (err) {
+      toast.error(`打开代码库授权窗口失败: ${String(err)}`);
+    } finally {
+      setSyncingCoding(false);
+    }
+  };
 
   const autoQueriedRef = useRef("");
   const initializedReposRef = useRef(false);
@@ -314,6 +354,7 @@ export function WorkBranchPage() {
       return;
     }
 
+    setAuth401Notice(null);
     setCreating(true);
     const initialRows: BranchRowStatus[] = selectedProjects.map((p) => ({
       project: p,
@@ -333,6 +374,9 @@ export function WorkBranchPage() {
           if (cbName === "update_status_cb" && args.length >= 2) {
             const idx = Number(args[0]);
             const statusText = String(args[1] ?? "");
+            if (statusText.includes("401")) {
+              setAuth401Notice(statusText);
+            }
             setRowsStatus((prev) =>
               prev.map((r, i) => (i === idx ? { ...r, status: statusText } : r)),
             );
@@ -405,10 +449,18 @@ export function WorkBranchPage() {
         );
         toast.success(`已将分支 ${cleanBranch} 自动记录到任务 [${resolvedCode}]`);
       } else if (resolvedCode && resultsArr.length > 0 && succeededProjects.length === 0) {
+        const hit401 = resultsArr.find((r) => String(r.status || "").includes("401"));
+        if (hit401) {
+          setAuth401Notice(String(hit401.status || "HTTP 401 未授权"));
+        }
         toast.warning("所有仓库分支创建均失败，未写入任务分支记录");
       }
     } catch (e) {
-      toast.error(`创建分支失败: ${String(e)}`);
+      const errMsg = String(e);
+      if (errMsg.includes("401")) {
+        setAuth401Notice(errMsg);
+      }
+      toast.error(`创建分支失败: ${errMsg}`);
     } finally {
       setCreating(false);
     }
@@ -433,54 +485,105 @@ export function WorkBranchPage() {
             根据任务号自动生成分支名并批量创建，完成后自动打仓库标签并记录到离线任务台账。
           </p>
         </div>
-        {(effectiveTaskCode || taskCode.trim()) && (
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {user && (
             <button
               type="button"
-              disabled={!user}
-              onClick={() => setTagsOpen(true)}
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+              disabled={syncingCoding}
+              onClick={() => void handleSyncCodingAuth()}
+              title="打开 /codingRoot/ 同步代码库 (Git) 会话 Cookie，解决 401 未授权"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
             >
-              <Tag className="h-3.5 w-3.5 shrink-0" />
-              <span>手动打标签</span>
+              {syncingCoding ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <KeyRound className="h-3.5 w-3.5" />
+              )}
+              <span>同步代码库授权</span>
+            </button>
+          )}
+          {(effectiveTaskCode || taskCode.trim()) && (
+            <>
+              <button
+                type="button"
+                disabled={!user}
+                onClick={() => setTagsOpen(true)}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+              >
+                <Tag className="h-3.5 w-3.5 shrink-0" />
+                <span>手动打标签</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(
+                    `/work/mr?code=${encodeURIComponent(effectiveTaskCode || taskCode.trim())}&branch=${encodeURIComponent(branchName.trim())}`,
+                  )
+                }
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+              >
+                <GitMerge className="h-3.5 w-3.5 shrink-0 text-pink-600" />
+                <span>去提交 MR</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  api
+                    .taskOpenFolder(effectiveTaskCode || taskCode.trim())
+                    .catch((e) => toast.error(String(e)))
+                }
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+              >
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                <span>打开文件夹</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(`/work/task/${encodeURIComponent(effectiveTaskCode || taskCode.trim())}`)
+                }
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+              >
+                <FileEdit className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                <span>需求描述</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {auth401Notice && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-semibold text-rose-900">
+                代码库接口返回 HTTP 401（Coding / WebAPI 未授权或子会话过期）
+              </div>
+              <p className="break-words text-[11px] text-rose-700">{auth401Notice}</p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={syncingCoding}
+              onClick={() => void handleSyncCodingAuth()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-rose-700 disabled:opacity-50"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>一键同步代码库(Git)授权</span>
             </button>
             <button
               type="button"
-              onClick={() =>
-                navigate(
-                  `/work/mr?code=${encodeURIComponent(effectiveTaskCode || taskCode.trim())}&branch=${encodeURIComponent(branchName.trim())}`,
-                )
-              }
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+              onClick={() => setAuth401Notice(null)}
+              className="rounded-lg p-1 text-rose-500 hover:bg-rose-100"
+              title="关闭提示"
             >
-              <GitMerge className="h-3.5 w-3.5 shrink-0 text-pink-600" />
-              <span>去提交 MR</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                api
-                  .taskOpenFolder(effectiveTaskCode || taskCode.trim())
-                  .catch((e) => toast.error(String(e)))
-              }
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
-            >
-              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-              <span>打开文件夹</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                navigate(`/work/task/${encodeURIComponent(effectiveTaskCode || taskCode.trim())}`)
-              }
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
-            >
-              <FileEdit className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-              <span>需求描述</span>
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {!user && (
         <div className="flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">

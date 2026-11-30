@@ -181,10 +181,16 @@ pub fn run() {
                         Ok(res) => {
                             let res_str = res.to_string();
                             let snippet: String = res_str.chars().take(160).collect();
+                            let webapi_st = sc.keep_alive_webapi_silent(Some(&handle)).await;
+                            let webapi_note = match webapi_st {
+                                Some(st) if (200..300).contains(&st) => " · 代码库会话正常",
+                                Some(401) => " · 代码库子会话待同步(401)",
+                                _ => "",
+                            };
                             sidecar::emit_app_log(
                                 &handle,
                                 format!(
-                                    "♻️ [后台保活 #{seq}] 会话保活成功，Cookie 保持活跃（下次保活约 {interval_label} 后，响应: {snippet}）"
+                                    "♻️ [后台保活 #{seq}] 会话保活成功{webapi_note}，Cookie 保持活跃（下次保活约 {interval_label} 后，响应: {snippet}）"
                                 ),
                             );
                         }
@@ -317,6 +323,7 @@ pub fn run() {
             sidecar::wt_stop,
             sidecar::wt_restart,
             login::open_login_window,
+            login::sync_coding_session,
             login::close_login_window,
             login::capture_login_cookies,
             login::set_cookie_string,

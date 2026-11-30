@@ -513,7 +513,7 @@ pub async fn upload_space_file(
     let upload_timeout = cfg.rules.upload_timeout_secs.clamp(5, 600);
     log_line(app, format!("📤 正在上传附件 [{filename}] (类型: {mime})..."));
 
-    let cookie_hdr = engine.cookie_header().await;
+    let cookie_hdr = engine.cookie_header_for_url(&url).await;
     let part = Part::bytes(bytes)
         .file_name(filename.clone())
         .mime_str(mime)

@@ -8,6 +8,9 @@ use uuid::Uuid;
 use crate::settings::{load_settings_sync, save_settings_sync, CookieRec};
 use crate::sidecar::{emit_app_log, Sidecar};
 use crate::worktime::api_config::{load_api_config_sync, probe_url, ApiConfig, ProbeResult};
+use crate::worktime::client::{
+    cookie_domain_matches, cookie_list_fingerprint, merge_cookies_in_place,
+};
 
 static LOGIN_WATCH_GEN: AtomicU64 = AtomicU64::new(0);
 
@@ -120,68 +123,83 @@ fn emit_login_succeeded(app: &AppHandle, info: &Value) {
     let _ = app.emit("login-succeeded", info);
 }
 
-fn extract_window_cookies(
-    win: &WebviewWindow,
-    url: &tauri::Url,
-    host_only: &str,
-) -> Vec<CookieRec> {
-    let mut cookies: Vec<CookieRec> = win
-        .cookies_for_url(url.clone())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|c| CookieRec {
-            name: c.name().to_string(),
-            value: c.value().to_string(),
-            domain: c
-                .domain()
-                .map(|d| d.trim().to_string())
-                .filter(|d| !d.is_empty())
-                .unwrap_or_else(|| host_only.to_string()),
-            path: c
-                .path()
-                .map(|p| p.trim().to_string())
-                .filter(|p| !p.is_empty())
-                .unwrap_or_else(|| "/".to_string()),
-        })
-        .collect();
+fn map_tauri_cookie(c: tauri::webview::Cookie<'_>, host_only: &str) -> CookieRec {
+    CookieRec {
+        name: c.name().to_string(),
+        value: c.value().to_string(),
+        domain: c
+            .domain()
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| host_only.to_string()),
+        path: c
+            .path()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "/".to_string()),
+    }
+}
 
-    if cookies.is_empty() {
-        if let Ok(all) = win.cookies() {
-            cookies = all
-                .into_iter()
-                .filter(|c| {
-                    c.domain()
-                        .map(|d| d.contains(host_only))
-                        .unwrap_or(true)
-                })
-                .map(|c| CookieRec {
-                    name: c.name().to_string(),
-                    value: c.value().to_string(),
-                    domain: c
-                        .domain()
-                        .map(|d| d.trim().to_string())
-                        .filter(|d| !d.is_empty())
-                        .unwrap_or_else(|| host_only.to_string()),
-                    path: c
-                        .path()
-                        .map(|p| p.trim().to_string())
-                        .filter(|p| !p.is_empty())
-                        .unwrap_or_else(|| "/".to_string()),
-                })
-                .collect();
+pub fn collect_host_cookies_from_window(
+    win: &WebviewWindow,
+    api_cfg: &ApiConfig,
+) -> Vec<CookieRec> {
+    let host_only = api_cfg.host_only();
+    let base_host = api_cfg.base_host();
+    let probe_urls = [
+        api_cfg.login_url(),
+        format!("{base_host}/"),
+        format!("{base_host}/codingRoot/"),
+        format!("{base_host}/devops-api/webapi/mergeRequests"),
+        format!("{base_host}/devops-api/arch/api/v1/user/info"),
+    ];
+
+    let mut merged: Vec<CookieRec> = Vec::new();
+    for u_str in probe_urls {
+        if let Ok(u) = u_str.parse::<tauri::Url>() {
+            if let Ok(list) = win.cookies_for_url(u) {
+                let updates: Vec<(CookieRec, bool)> = list
+                    .into_iter()
+                    .map(|c| (map_tauri_cookie(c, &host_only), false))
+                    .collect();
+                merge_cookies_in_place(&mut merged, &updates);
+            }
         }
     }
-    cookies
+
+    // Also inspect all WebView2 cookies matching the configured host/parent domain so
+    // path-scoped cookies (e.g. /devops-api/webapi, /codingRoot) are never dropped.
+    if let Ok(all) = win.cookies() {
+        let updates: Vec<(CookieRec, bool)> = all
+            .into_iter()
+            .filter(|c| {
+                let dom = c.domain().unwrap_or("");
+                dom.trim().is_empty()
+                    || cookie_domain_matches(dom, &host_only, &host_only)
+                    || dom.contains(&host_only)
+            })
+            .map(|c| (map_tauri_cookie(c, &host_only), false))
+            .collect();
+        merge_cookies_in_place(&mut merged, &updates);
+    }
+
+    merged
+}
+
+pub fn collect_host_cookies_from_app(app: &AppHandle, api_cfg: &ApiConfig) -> Vec<CookieRec> {
+    let mut merged = Vec::new();
+    for label in ["login", "main"] {
+        if let Some(win) = app.get_webview_window(label) {
+            let list = collect_host_cookies_from_window(&win, api_cfg);
+            let updates: Vec<(CookieRec, bool)> = list.into_iter().map(|c| (c, false)).collect();
+            merge_cookies_in_place(&mut merged, &updates);
+        }
+    }
+    merged
 }
 
 fn cookies_fingerprint(cookies: &[CookieRec]) -> String {
-    let mut pairs: Vec<String> = cookies
-        .iter()
-        .filter(|c| !c.name.trim().is_empty())
-        .map(|c| format!("{}={}", c.name.trim(), c.value.trim()))
-        .collect();
-    pairs.sort();
-    pairs.join(";")
+    cookie_list_fingerprint(cookies)
 }
 
 async fn apply_cookies_and_whoami(
@@ -229,30 +247,91 @@ async fn apply_cookies_and_whoami(
     Ok(info)
 }
 
-fn spawn_login_watcher(app: AppHandle, url: tauri::Url, host_only: String, watch_id: u64) {
+fn spawn_login_watcher(
+    app: AppHandle,
+    api_cfg: ApiConfig,
+    watch_id: u64,
+    coding_sync_mode: bool,
+) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<Sidecar>();
         let _ = state.ensure_initialized(&app).await;
         let mut last_failed_fp = String::new();
+        let mut coding_warmup_started = coding_sync_mode;
+        let mut coding_warmup_ticks = 0u32;
 
         for _ in 0..250 {
-            tokio::time::sleep(Duration::from_millis(1200)).await;
+            tokio::time::sleep(Duration::from_millis(if coding_warmup_started {
+                700
+            } else {
+                1200
+            }))
+            .await;
             if LOGIN_WATCH_GEN.load(Ordering::SeqCst) != watch_id {
                 break;
             }
             let Some(win) = app.get_webview_window("login") else {
                 break;
             };
-            let cookies = extract_window_cookies(&win, &url, &host_only);
+            let cookies = collect_host_cookies_from_window(&win, &api_cfg);
             if cookies.is_empty() {
                 continue;
             }
             let fp = cookies_fingerprint(&cookies);
-            if fp.is_empty() || fp == last_failed_fp {
+            if fp.is_empty() {
+                continue;
+            }
+            if !coding_warmup_started && fp == last_failed_fp {
                 continue;
             }
 
             if state.probe_cookies_user_only(&cookies).await.is_ok() {
+                // Verify whether Coding/Git WebAPI is already authorized too
+                let final_cookies = match state.probe_webapi_cookies(&cookies).await {
+                    Ok(merged) => Some(merged),
+                    Err(_) => {
+                        if !coding_warmup_started {
+                            coding_warmup_started = true;
+                            coding_warmup_ticks = 0;
+                            let coding_url_str = format!("{}/codingRoot/", api_cfg.base_host());
+                            if let Ok(coding_url) = coding_url_str.parse::<tauri::Url>() {
+                                emit_app_log(
+                                    &app,
+                                    "🔑 DevOps 主会话已就绪，正在自动访问 /codingRoot/ 同步代码库(Git/MR)授权...",
+                                );
+                                let _ = win.navigate(coding_url);
+                            }
+                            continue;
+                        }
+                        coding_warmup_ticks += 1;
+                        if coding_sync_mode {
+                            // In explicit coding sync mode, wait until user completes auth or 25 ticks (~17s)
+                            if coding_warmup_ticks < 25 {
+                                continue;
+                            }
+                            None
+                        } else if coding_warmup_ticks < 10 {
+                            // In normal login mode, wait up to ~7s for /codingRoot/ SSO to finish
+                            continue;
+                        } else {
+                            emit_app_log(
+                                &app,
+                                "ℹ️ 已同步 DevOps 主会话（代码库子会话暂未返回 200，若提交 MR 提示 401 可点击「同步代码库授权」）",
+                            );
+                            Some(cookies)
+                        }
+                    }
+                };
+
+                let Some(ready_cookies) = final_cookies else {
+                    if coding_sync_mode && coding_warmup_ticks >= 25 {
+                        // Keep window open for user manual login if still 401; reset counter so it retries on cookie change
+                        last_failed_fp = fp;
+                        coding_warmup_ticks = 0;
+                    }
+                    continue;
+                };
+
                 if LOGIN_WATCH_GEN
                     .compare_exchange(
                         watch_id,
@@ -264,13 +343,17 @@ fn spawn_login_watcher(app: AppHandle, url: tauri::Url, host_only: String, watch
                 {
                     break;
                 }
-                match apply_cookies_and_whoami(&app, cookies).await {
+                match apply_cookies_and_whoami(&app, ready_cookies).await {
                     Ok(_) => {
                         let _ = win.close();
                         emit_login_closed(&app);
                         emit_app_log(
                             &app,
-                            "🚪 扫码/网页登录成功，已自动同步个人基础数据与交付产能并关闭登录弹窗",
+                            if coding_sync_mode {
+                                "🚪 代码库(Git/MR)授权同步成功，已更新会话 Cookie 并自动关闭窗口"
+                            } else {
+                                "🚪 扫码/网页登录成功，已自动同步个人基础数据、代码库授权与交付产能并关闭登录弹窗"
+                            },
                         );
                     }
                     Err(e) => {
@@ -285,19 +368,19 @@ fn spawn_login_watcher(app: AppHandle, url: tauri::Url, host_only: String, watch
     });
 }
 
-#[tauri::command]
-pub async fn open_login_window(
+async fn open_devops_window_at(
     app: AppHandle,
-    force: Option<bool>,
+    target_url_str: String,
+    window_title: String,
+    force: bool,
+    coding_sync_mode: bool,
 ) -> Result<LoginWindowResult, String> {
     let api_cfg = configured_api_config(&app);
-    let url_str = api_cfg.login_url();
-    let is_http = url_str.to_ascii_lowercase().starts_with("http://");
+    let is_http = target_url_str.to_ascii_lowercase().starts_with("http://");
     let host_only = api_cfg.host_only();
-    let forced = force.unwrap_or(false);
 
-    let probe = if !forced {
-        let res = probe_url(&url_str, api_cfg.rules.connect_check_timeout_ms).await;
+    let probe = if !force {
+        let res = probe_url(&target_url_str, api_cfg.rules.connect_check_timeout_ms).await;
         if !res.reachable {
             LOGIN_WATCH_GEN.fetch_add(1, Ordering::SeqCst);
             if let Some(stale) = app.get_webview_window("login") {
@@ -306,7 +389,7 @@ pub async fn open_login_window(
             emit_login_closed(&app);
             emit_app_log(
                 &app,
-                format!("⚠️ DevOps 内网不可达 ({url_str})：{}", res.message),
+                format!("⚠️ DevOps 内网不可达 ({target_url_str})：{}", res.message),
             );
             return Ok(LoginWindowResult {
                 opened: false,
@@ -326,7 +409,7 @@ pub async fn open_login_window(
             });
         ProbeResult {
             reachable: true,
-            url: url_str.clone(),
+            url: target_url_str.clone(),
             host: host_only.clone(),
             port: port_u16,
             status_code: None,
@@ -336,29 +419,21 @@ pub async fn open_login_window(
         }
     };
 
-    let url: tauri::Url = url_str
+    let url: tauri::Url = target_url_str
         .parse()
-        .map_err(|e| format!("无效登录 URL {url_str}: {e}"))?;
-    let title = format!(
-        "登录 DevOps（{}，扫码/账号登录成功后将自动同步并关闭窗口）",
-        api_cfg.base_host()
-    );
+        .map_err(|e| format!("无效登录 URL {target_url_str}: {e}"))?;
 
     let watch_gen = LOGIN_WATCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
 
     if let Some(win) = app.get_webview_window("login") {
-        let _ = win.set_title(&title);
-        let _ = win.navigate(url.clone());
+        let _ = win.set_title(&window_title);
+        let _ = win.navigate(url);
         let _ = win.show();
         let _ = win.set_focus();
-        spawn_login_watcher(app.clone(), url, host_only, watch_gen);
+        spawn_login_watcher(app.clone(), api_cfg, watch_gen, coding_sync_mode);
         emit_app_log(
             &app,
-            if is_http {
-                format!("🔑 已刷新 DevOps 登录窗口 (HTTP): {url_str}")
-            } else {
-                format!("🔑 已刷新 DevOps 登录窗口: {url_str}")
-            },
+            format!("🔑 已打开 DevOps 授权窗口: {target_url_str}"),
         );
         return Ok(LoginWindowResult {
             opened: true,
@@ -367,8 +442,8 @@ pub async fn open_login_window(
         });
     }
 
-    let win = WebviewWindowBuilder::new(&app, "login", WebviewUrl::External(url.clone()))
-        .title(&title)
+    let win = WebviewWindowBuilder::new(&app, "login", WebviewUrl::External(url))
+        .title(&window_title)
         .inner_size(1100.0, 800.0)
         .initialization_script(LOGIN_INIT_SCRIPT)
         .build()
@@ -385,14 +460,16 @@ pub async fn open_login_window(
         }
     });
 
-    spawn_login_watcher(app.clone(), url, host_only, watch_gen);
+    spawn_login_watcher(app.clone(), api_cfg, watch_gen, coding_sync_mode);
 
     emit_app_log(
         &app,
-        if is_http {
-            format!("🔑 已打开 DevOps HTTP 登录窗口: {url_str}（提示：直接使用无需确认，登录后自动关闭）")
+        if coding_sync_mode {
+            format!("🔑 已打开代码库(Coding)授权窗口: {target_url_str}（如已登录将自动完成授权并关闭）")
+        } else if is_http {
+            format!("🔑 已打开 DevOps HTTP 登录窗口: {target_url_str}（提示：直接使用无需确认，登录后自动同步代码库并关闭）")
         } else {
-            format!("🔑 已打开 DevOps 登录窗口: {url_str} ({})", probe.message)
+            format!("🔑 已打开 DevOps 登录窗口: {target_url_str} ({})", probe.message)
         },
     );
     Ok(LoginWindowResult {
@@ -400,6 +477,34 @@ pub async fn open_login_window(
         is_http,
         probe,
     })
+}
+
+#[tauri::command]
+pub async fn open_login_window(
+    app: AppHandle,
+    force: Option<bool>,
+) -> Result<LoginWindowResult, String> {
+    let api_cfg = configured_api_config(&app);
+    let url_str = api_cfg.login_url();
+    let title = format!(
+        "登录 DevOps（{}，扫码/账号登录成功后将自动同步并关闭窗口）",
+        api_cfg.base_host()
+    );
+    open_devops_window_at(app, url_str, title, force.unwrap_or(false), false).await
+}
+
+#[tauri::command]
+pub async fn sync_coding_session(
+    app: AppHandle,
+    force: Option<bool>,
+) -> Result<LoginWindowResult, String> {
+    let api_cfg = configured_api_config(&app);
+    let url_str = format!("{}/codingRoot/", api_cfg.base_host());
+    let title = format!(
+        "同步代码库(Git/MR)授权（{}，完成验证后将自动同步并关闭窗口）",
+        api_cfg.base_host()
+    );
+    open_devops_window_at(app, url_str, title, force.unwrap_or(false), true).await
 }
 
 #[tauri::command]
@@ -423,13 +528,7 @@ pub async fn capture_login_cookies(app: AppHandle) -> Result<Value, String> {
         .ok_or_else(|| "请先点击「扫码/网页登录」打开登录窗口".to_string())?;
 
     let api_cfg = configured_api_config(&app);
-    let url_str = api_cfg.login_url();
-    let host_only = api_cfg.host_only();
-    let url: tauri::Url = url_str
-        .parse()
-        .map_err(|e| format!("无效 URL {url_str}: {e}"))?;
-
-    let cookies = extract_window_cookies(&win, &url, &host_only);
+    let cookies = collect_host_cookies_from_window(&win, &api_cfg);
     if cookies.is_empty() {
         return Err("未捕获到登录 Cookie，请确认已在打开的窗口中完成登录".to_string());
     }
@@ -445,8 +544,14 @@ pub async fn capture_login_cookies(app: AppHandle) -> Result<Value, String> {
 pub async fn set_cookie_string(app: AppHandle, s: String) -> Result<Value, String> {
     let api_cfg = configured_api_config(&app);
     let host_only = api_cfg.host_only();
+    let trimmed_all = s.trim().replace(['\r', '\n'], "");
+    let stripped = if trimmed_all.len() >= 7 && trimmed_all[..7].eq_ignore_ascii_case("cookie:") {
+        trimmed_all[7..].trim()
+    } else {
+        trimmed_all.as_str()
+    };
     let mut cookies = Vec::new();
-    for part in s.split(';') {
+    for part in stripped.split(';') {
         let trimmed = part.trim();
         if trimmed.is_empty() {
             continue;
@@ -467,46 +572,30 @@ pub async fn set_cookie_string(app: AppHandle, s: String) -> Result<Value, Strin
     if cookies.is_empty() {
         return Err("Cookie 字符串格式无效（示例：key1=val1; key2=val2）".to_string());
     }
-    apply_cookies_and_whoami(&app, cookies).await
+    let info = apply_cookies_and_whoami(&app, cookies).await?;
+    let state = app.state::<Sidecar>();
+    let _ = state.recover_webapi_session_on_401(Some(&app)).await;
+    Ok(info)
 }
 
 #[tauri::command]
 pub async fn auto_login(app: AppHandle) -> Result<Value, String> {
     let api_cfg = configured_api_config(&app);
-    let url_str = api_cfg.login_url();
-    let host_only = api_cfg.host_only();
     let mut cookies: Vec<CookieRec> = Vec::new();
 
-    if let Some(win) = app.get_webview_window("main") {
-        if let Ok(url) = url_str.parse::<tauri::Url>() {
-            if let Ok(raw) = win.cookies_for_url(url) {
-                cookies = raw
-                    .into_iter()
-                    .map(|c| CookieRec {
-                        name: c.name().to_string(),
-                        value: c.value().to_string(),
-                        domain: c
-                            .domain()
-                            .map(|d| d.trim().to_string())
-                            .filter(|d| !d.is_empty())
-                            .unwrap_or_else(|| host_only.clone()),
-                        path: c
-                            .path()
-                            .map(|p| p.trim().to_string())
-                            .filter(|p| !p.is_empty())
-                            .unwrap_or_else(|| "/".to_string()),
-                    })
-                    .collect();
-            }
+    if let Ok(cfg) = load_settings_sync(&app) {
+        if !cfg.cookies.is_empty() {
+            cookies = cfg.cookies;
         }
     }
 
-    if cookies.is_empty() {
-        if let Ok(cfg) = load_settings_sync(&app) {
-            if !cfg.cookies.is_empty() {
-                cookies = cfg.cookies;
-            }
-        }
+    let webview_cookies = collect_host_cookies_from_app(&app, &api_cfg);
+    if !webview_cookies.is_empty() {
+        let updates: Vec<(CookieRec, bool)> = webview_cookies
+            .into_iter()
+            .map(|c| (c, false))
+            .collect();
+        merge_cookies_in_place(&mut cookies, &updates);
     }
 
     if cookies.is_empty() {

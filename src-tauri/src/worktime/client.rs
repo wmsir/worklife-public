@@ -1,18 +1,277 @@
 use reqwest::{Client, Method};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{Mutex, RwLock};
 
-use crate::settings::{load_settings_sync, CookieRec};
+use crate::settings::{load_settings_sync, save_settings_sync, CookieRec};
 use crate::sidecar::emit_app_log;
 
 use super::api_config::{load_api_config_sync, ApiConfig, ApiParamRules};
 use super::constants::default_wechat_config;
 use super::hours;
+
+const BROWSER_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+fn normalize_cookie_domain(raw: &str) -> String {
+    let mut d = raw.trim().to_ascii_lowercase();
+    if d.starts_with('.') {
+        d = d.trim_start_matches('.').to_string();
+    }
+    if let Some((left, right)) = d.rsplit_once(':') {
+        if !left.is_empty() && !right.is_empty() && right.chars().all(|c| c.is_ascii_digit()) {
+            d = left.to_string();
+        }
+    }
+    d
+}
+
+fn normalize_cookie_path(raw: &str) -> String {
+    let p = raw.trim();
+    if p.is_empty() || !p.starts_with('/') {
+        "/".to_string()
+    } else {
+        p.to_string()
+    }
+}
+
+fn default_cookie_path_for_url_path(url_path: &str) -> String {
+    if !url_path.starts_with('/') || url_path == "/" {
+        return "/".to_string();
+    }
+    match url_path.rfind('/') {
+        Some(0) | None => "/".to_string(),
+        Some(idx) => url_path[..idx].to_string(),
+    }
+}
+
+pub fn cookie_domain_matches(cookie_domain: &str, req_host: &str, default_host: &str) -> bool {
+    let rh = normalize_cookie_domain(req_host);
+    if rh.is_empty() {
+        return true;
+    }
+    let cd = normalize_cookie_domain(cookie_domain);
+    if cd.is_empty() {
+        let dh = normalize_cookie_domain(default_host);
+        return dh.is_empty() || rh == dh;
+    }
+    if rh == cd {
+        return true;
+    }
+    let is_ip = rh.parse::<std::net::IpAddr>().is_ok() || cd.parse::<std::net::IpAddr>().is_ok();
+    if is_ip {
+        return false;
+    }
+    rh.ends_with(&format!(".{cd}"))
+}
+
+pub fn cookie_path_matches(cookie_path: &str, req_path: &str) -> bool {
+    let cp = normalize_cookie_path(cookie_path);
+    let rp = if req_path.is_empty() { "/" } else { req_path };
+    if cp == "/" || rp == cp {
+        return true;
+    }
+    if let Some(rest) = rp.strip_prefix(&cp) {
+        cp.ends_with('/') || rest.starts_with('/')
+    } else {
+        false
+    }
+}
+
+pub fn cookie_header_for_url_slice(
+    cookies: &[CookieRec],
+    url_str: &str,
+    default_host: &str,
+) -> String {
+    let Ok(parsed) = reqwest::Url::parse(url_str) else {
+        return cookies
+            .iter()
+            .filter(|c| !c.name.trim().is_empty())
+            .map(|c| format!("{}={}", c.name.trim(), c.value.trim()))
+            .collect::<Vec<_>>()
+            .join("; ");
+    };
+    let req_host = parsed.host_str().unwrap_or("");
+    let req_path = parsed.path();
+
+    let mut matched: Vec<(usize, &CookieRec)> = cookies
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            !c.name.trim().is_empty()
+                && cookie_domain_matches(&c.domain, req_host, default_host)
+                && cookie_path_matches(&c.path, req_path)
+        })
+        .collect();
+
+    // RFC 6265 §5.4: more specific (longer) paths come first
+    matched.sort_by(|(idx_a, a), (idx_b, b)| {
+        let len_a = normalize_cookie_path(&a.path).len();
+        let len_b = normalize_cookie_path(&b.path).len();
+        len_b.cmp(&len_a).then_with(|| idx_a.cmp(idx_b))
+    });
+
+    let mut seen_exact: HashSet<(String, String)> = HashSet::new();
+    let mut parts: Vec<String> = Vec::with_capacity(matched.len());
+    for (_, c) in matched {
+        let name = c.name.trim().to_string();
+        let val = c.value.trim().to_string();
+        if seen_exact.insert((name.clone(), val.clone())) {
+            parts.push(format!("{name}={val}"));
+        }
+    }
+    parts.join("; ")
+}
+
+pub fn parse_set_cookie_header(raw: &str, req_url: &reqwest::Url) -> Option<(CookieRec, bool)> {
+    let mut segs = raw.split(';');
+    let first = segs.next()?.trim();
+    let (name_raw, value_raw) = first.split_once('=')?;
+    let name = name_raw.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let value = value_raw.trim().to_string();
+    let mut domain = req_url.host_str().unwrap_or("").to_string();
+    let mut path = default_cookie_path_for_url_path(req_url.path());
+    let mut is_delete = false;
+
+    for attr in segs {
+        let attr = attr.trim();
+        if attr.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = attr.split_once('=') {
+            let lk = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            match lk.as_str() {
+                "domain" => {
+                    let norm = normalize_cookie_domain(val);
+                    if !norm.is_empty() {
+                        domain = norm;
+                    }
+                }
+                "path" => {
+                    if !val.is_empty() {
+                        path = normalize_cookie_path(val);
+                    }
+                }
+                "max-age" => {
+                    if let Ok(secs) = val.parse::<i64>() {
+                        if secs <= 0 {
+                            is_delete = true;
+                        }
+                    }
+                }
+                "expires" => {
+                    if val.contains("1970") || val.contains("1969") {
+                        is_delete = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if value.is_empty() && is_delete {
+        return Some((
+            CookieRec {
+                name,
+                value,
+                domain,
+                path,
+            },
+            true,
+        ));
+    }
+
+    Some((
+        CookieRec {
+            name,
+            value,
+            domain,
+            path,
+        },
+        is_delete,
+    ))
+}
+
+pub fn merge_cookies_in_place(
+    store: &mut Vec<CookieRec>,
+    updates: &[(CookieRec, bool)],
+) -> bool {
+    let mut changed = false;
+    for (upd, is_delete) in updates {
+        let key_name = upd.name.trim();
+        if key_name.is_empty() {
+            continue;
+        }
+        let key_dom = normalize_cookie_domain(&upd.domain);
+        let key_path = normalize_cookie_path(&upd.path);
+
+        if let Some(pos) = store.iter().position(|c| {
+            c.name.trim() == key_name
+                && normalize_cookie_domain(&c.domain) == key_dom
+                && normalize_cookie_path(&c.path) == key_path
+        }) {
+            if *is_delete {
+                store.remove(pos);
+                changed = true;
+            } else if store[pos].value != upd.value {
+                store[pos].value = upd.value.clone();
+                changed = true;
+            }
+        } else if !*is_delete {
+            store.push(CookieRec {
+                name: key_name.to_string(),
+                value: upd.value.clone(),
+                domain: if key_dom.is_empty() {
+                    upd.domain.trim().to_string()
+                } else {
+                    key_dom
+                },
+                path: key_path,
+            });
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub fn cookie_list_fingerprint(cookies: &[CookieRec]) -> String {
+    let mut rows: Vec<String> = cookies
+        .iter()
+        .filter(|c| !c.name.trim().is_empty())
+        .map(|c| {
+            format!(
+                "{}|{}|{}={}",
+                normalize_cookie_domain(&c.domain),
+                normalize_cookie_path(&c.path),
+                c.name.trim(),
+                c.value.trim()
+            )
+        })
+        .collect();
+    rows.sort();
+    rows.join(";")
+}
+
+fn persist_cookies_to_settings(app: &AppHandle, cookies: &[CookieRec]) {
+    if let Ok(mut cfg) = load_settings_sync(app) {
+        if cookie_list_fingerprint(&cfg.cookies) != cookie_list_fingerprint(cookies) {
+            cfg.cookies = cookies.to_vec();
+            let _ = save_settings_sync(app, &cfg);
+        }
+    }
+}
+
+fn is_webapi_url(url: &str) -> bool {
+    url.to_ascii_lowercase().contains("/devops-api/webapi/")
+}
 
 pub fn val_as_i64(v: &Value) -> Option<i64> {
     match v {
@@ -157,6 +416,7 @@ impl Default for WorktimeEngine {
     fn default() -> Self {
         let http = Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .danger_accept_invalid_certs(true)
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
@@ -323,6 +583,68 @@ impl WorktimeEngine {
             .join("; ")
     }
 
+    pub async fn cookie_header_for_url(&self, url: &str) -> String {
+        let st = self.state.read().await;
+        let default_host = st.api_config.host_only();
+        cookie_header_for_url_slice(&st.cookies, url, &default_host)
+    }
+
+    pub async fn cookies_snapshot(&self) -> Vec<CookieRec> {
+        self.state.read().await.cookies.clone()
+    }
+
+    pub async fn merge_cookies(&self, app: Option<&AppHandle>, new_cookies: &[CookieRec]) -> bool {
+        if new_cookies.is_empty() {
+            return false;
+        }
+        let updates: Vec<(CookieRec, bool)> =
+            new_cookies.iter().cloned().map(|c| (c, false)).collect();
+        let (changed, snapshot) = {
+            let mut st = self.state.write().await;
+            let changed = merge_cookies_in_place(&mut st.cookies, &updates);
+            (changed, st.cookies.clone())
+        };
+        if changed {
+            if let Some(a) = app {
+                persist_cookies_to_settings(a, &snapshot);
+            }
+        }
+        changed
+    }
+
+    async fn apply_response_set_cookies(
+        &self,
+        app: Option<&AppHandle>,
+        req_url: &str,
+        headers: &reqwest::header::HeaderMap,
+    ) -> bool {
+        let Ok(parsed_url) = reqwest::Url::parse(req_url) else {
+            return false;
+        };
+        let mut parsed_updates = Vec::new();
+        for val in headers.get_all(reqwest::header::SET_COOKIE) {
+            if let Ok(raw) = val.to_str() {
+                if let Some(item) = parse_set_cookie_header(raw, &parsed_url) {
+                    parsed_updates.push(item);
+                }
+            }
+        }
+        if parsed_updates.is_empty() {
+            return false;
+        }
+        let (changed, snapshot) = {
+            let mut st = self.state.write().await;
+            let changed = merge_cookies_in_place(&mut st.cookies, &parsed_updates);
+            (changed, st.cookies.clone())
+        };
+        if changed {
+            if let Some(a) = app {
+                persist_cookies_to_settings(a, &snapshot);
+            }
+        }
+        changed
+    }
+
     #[allow(dead_code, clippy::too_many_arguments)]
     pub async fn api_request(
         &self,
@@ -416,7 +738,8 @@ impl WorktimeEngine {
         }
         Self::log(app, silent, req_desc);
 
-        let cookie_hdr = self.cookie_header().await;
+        let base_host = self.base_host().await;
+        let base_host_only = self.api_config().await.host_only();
 
         for attempt in 0..=max_retries {
             if attempt > 0 {
@@ -426,67 +749,365 @@ impl WorktimeEngine {
                     format!("🔄 [重连重试] 正在进行第 {attempt} 次网络请求重试..."),
                 );
             }
-            let mut rb = self
-                .http
-                .request(method.clone(), url)
-                .timeout(Duration::from_secs(timeout_secs));
-            if !cookie_hdr.is_empty() {
-                rb = rb.header("Cookie", &cookie_hdr);
-            }
-            if common_headers {
-                rb = rb
-                    .header("accept", "application/json, text/plain, */*")
-                    .header("accept-language", "zh-CN,zh;q=0.9")
-                    .header("content-type", "application/json;charset=utf-8");
-            }
-            if let Some(hdrs) = extra_headers {
-                for (k, v) in hdrs {
-                    rb = rb.header(k.as_str(), v.as_str());
-                }
-            }
-            if let Some(q) = query {
-                if !q.is_empty() {
-                    rb = rb.query(q);
-                }
-            }
-            if let Some(body) = json_body {
-                rb = rb.json(body);
-            }
 
-            match rb.send().await {
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    let text = resp
-                        .text()
-                        .await
-                        .map_err(|e| format!("读取响应体失败: {e}"))?;
-                    let snippet = truncate_chars(&text, 300);
-                    Self::log(
-                        app,
-                        silent,
-                        format!("📤 [API 返回] [{status}] -> {snippet}"),
-                    );
-                    return Ok((status, text));
+            let mut current_method = method.clone();
+            let mut current_url = url.to_string();
+            let mut current_query = query;
+            let mut current_body = json_body;
+            let mut retry_needed = false;
+
+            for hop in 0..=8usize {
+                let cookie_hdr = self.cookie_header_for_url(&current_url).await;
+                let has_extra_key = |target: &str| {
+                    extra_headers
+                        .map(|hs| hs.iter().any(|(k, _)| k.eq_ignore_ascii_case(target)))
+                        .unwrap_or(false)
+                };
+                let is_same_host = reqwest::Url::parse(&current_url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| h.to_string()))
+                    .map(|h| cookie_domain_matches(&base_host_only, &h, &base_host_only))
+                    .unwrap_or(false);
+
+                let mut rb = self
+                    .http
+                    .request(current_method.clone(), &current_url)
+                    .timeout(Duration::from_secs(timeout_secs));
+                if !cookie_hdr.is_empty() && !has_extra_key("cookie") {
+                    rb = rb.header("Cookie", &cookie_hdr);
                 }
-                Err(e) => {
-                    if (e.is_connect() || e.is_timeout() || e.is_request()) && attempt < max_retries
-                    {
+                if !has_extra_key("user-agent") {
+                    rb = rb.header("User-Agent", BROWSER_USER_AGENT);
+                }
+                if common_headers {
+                    if !has_extra_key("accept") {
+                        rb = rb.header("accept", "application/json, text/plain, */*");
+                    }
+                    if !has_extra_key("accept-language") {
+                        rb = rb.header("accept-language", "zh-CN,zh;q=0.9");
+                    }
+                    if !has_extra_key("content-type") && current_body.is_some() {
+                        rb = rb.header("content-type", "application/json;charset=utf-8");
+                    }
+                } else if is_same_host && !has_extra_key("accept") {
+                    rb = rb.header("accept", "application/json, text/plain, */*");
+                }
+                if is_same_host && !has_extra_key("referer") {
+                    let referer = if is_webapi_url(&current_url) {
+                        format!("{base_host}/codingRoot/")
+                    } else {
+                        format!("{base_host}/")
+                    };
+                    rb = rb.header("Referer", referer);
+                }
+                if let Some(hdrs) = extra_headers {
+                    for (k, v) in hdrs {
+                        rb = rb.header(k.as_str(), v.as_str());
+                    }
+                }
+                if let Some(q) = current_query {
+                    if !q.is_empty() {
+                        rb = rb.query(q);
+                    }
+                }
+                if let Some(body) = current_body {
+                    rb = rb.json(body);
+                }
+
+                match rb.send().await {
+                    Ok(resp) => {
+                        let status = resp.status().as_u16();
+                        let resp_headers = resp.headers().clone();
+                        let cookies_updated = self
+                            .apply_response_set_cookies(app, &current_url, &resp_headers)
+                            .await;
+                        if cookies_updated && !silent {
+                            Self::log(
+                                app,
+                                silent,
+                                "🍪 [会话更新] 已捕获并同步服务端返回的 Set-Cookie".to_string(),
+                            );
+                        }
+
+                        if matches!(status, 301 | 302 | 303 | 307 | 308) && hop < 8 {
+                            if let Some(loc_val) = resp_headers
+                                .get(reqwest::header::LOCATION)
+                                .and_then(|v| v.to_str().ok())
+                            {
+                                let next_url = reqwest::Url::parse(&current_url)
+                                    .ok()
+                                    .and_then(|base| base.join(loc_val.trim()).ok())
+                                    .map(|u| u.to_string())
+                                    .unwrap_or_else(|| loc_val.trim().to_string());
+                                Self::log(
+                                    app,
+                                    silent,
+                                    format!("↪️ [重定向 {status}] -> {next_url}"),
+                                );
+                                if status == 303
+                                    || ((status == 301 || status == 302)
+                                        && current_method == Method::POST)
+                                {
+                                    current_method = Method::GET;
+                                    current_body = None;
+                                }
+                                current_url = next_url;
+                                current_query = None;
+                                continue;
+                            }
+                        }
+
+                        let text = resp
+                            .text()
+                            .await
+                            .map_err(|e| format!("读取响应体失败: {e}"))?;
+                        let snippet = truncate_chars(&text, 300);
                         Self::log(
                             app,
                             silent,
-                            format!("⚠️ [网络波动] 连接异常 ({e})，正在自动重新建立连接..."),
+                            format!("📤 [API 返回] [{status}] -> {snippet}"),
                         );
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                        continue;
+                        if status == 401 && !silent {
+                            let cookie_names: Vec<String> = cookie_hdr
+                                .split(';')
+                                .filter_map(|p| p.trim().split_once('=').map(|(k, _)| k.trim().to_string()))
+                                .filter(|k| !k.is_empty())
+                                .collect();
+                            let www_auth = resp_headers
+                                .get(reqwest::header::WWW_AUTHENTICATE)
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            let loc = resp_headers
+                                .get(reqwest::header::LOCATION)
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            Self::log(
+                                app,
+                                silent,
+                                format!(
+                                    "🔎 [401 诊断] 已携带 Cookie: [{}] | WWW-Authenticate: {} | Location: {}",
+                                    if cookie_names.is_empty() {
+                                        "无".to_string()
+                                    } else {
+                                        cookie_names.join(", ")
+                                    },
+                                    if www_auth.is_empty() { "-" } else { www_auth },
+                                    if loc.is_empty() { "-" } else { loc },
+                                ),
+                            );
+                        }
+                        return Ok((status, text));
                     }
-                    let err_msg = format!("{} {url} 请求失败: {e}", method.as_str());
-                    Self::log(app, silent, format!("❌ [API 异常] {err_msg}"));
-                    return Err(err_msg);
+                    Err(e) => {
+                        if (e.is_connect() || e.is_timeout() || e.is_request())
+                            && attempt < max_retries
+                        {
+                            Self::log(
+                                app,
+                                silent,
+                                format!(
+                                    "⚠️ [网络波动] 连接异常 ({e})，正在自动重新建立连接..."
+                                ),
+                            );
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            retry_needed = true;
+                            break;
+                        }
+                        let err_msg = format!("{} {current_url} 请求失败: {e}", method.as_str());
+                        Self::log(app, silent, format!("❌ [API 异常] {err_msg}"));
+                        return Err(err_msg);
+                    }
                 }
+            }
+
+            if !retry_needed {
+                return Err(format!("{} {url} 重定向次数过多", method.as_str()));
             }
         }
 
         Err(format!("{} {url} 请求失败", method.as_str()))
+    }
+
+    pub async fn recover_webapi_session_on_401(&self, app: Option<&AppHandle>) -> bool {
+        let before_fp = cookie_list_fingerprint(&self.cookies_snapshot().await);
+
+        // 1. Pull all multi-path cookies from shared WebView2 profile if available
+        if let Some(a) = app {
+            let api_cfg = self.api_config().await;
+            let fresh = crate::login::collect_host_cookies_from_app(a, &api_cfg);
+            if !fresh.is_empty() {
+                let merged = self.merge_cookies(app, &fresh).await;
+                if merged {
+                    Self::log(
+                        app,
+                        false,
+                        format!(
+                            "🍪 [WebAPI 恢复] 已从内置浏览器同步 {} 条全路径 Cookie",
+                            fresh.len()
+                        ),
+                    );
+                }
+            }
+        }
+
+        // 2. HTTP SSO warmup against /codingRoot/ (follows redirects & captures Set-Cookie)
+        let coding_url = format!("{}/codingRoot/", self.base_host().await);
+        let _ = self
+            .api_request_with_headers(
+                app,
+                Method::GET,
+                &coding_url,
+                None,
+                None,
+                None,
+                false,
+                10,
+                0,
+                true,
+            )
+            .await;
+
+        // 3. Probe mr_list_open to verify whether Coding/WebAPI is now authorized
+        let (probe_method, probe_url, probe_hdrs, _) =
+            self.resolve_endpoint_full("mr_list_open", &[], None).await;
+        let probe_ok = match self
+            .api_request_with_headers(
+                app,
+                probe_method,
+                &probe_url,
+                None,
+                None,
+                if probe_hdrs.is_empty() {
+                    None
+                } else {
+                    Some(probe_hdrs.as_slice())
+                },
+                true,
+                10,
+                0,
+                true,
+            )
+            .await
+        {
+            Ok((st, _)) => (200..300).contains(&st),
+            Err(_) => false,
+        };
+
+        let after_fp = cookie_list_fingerprint(&self.cookies_snapshot().await);
+        probe_ok || after_fp != before_fp
+    }
+
+    pub async fn probe_webapi_cookies(
+        &self,
+        cookies: &[CookieRec],
+    ) -> Result<Vec<CookieRec>, String> {
+        let mut working = cookies.to_vec();
+        let default_host = self.api_config().await.host_only();
+        let base_host = self.base_host().await;
+        let (method, url, extra_headers, _) =
+            self.resolve_endpoint_full("mr_list_open", &[], None).await;
+
+        let mut current_method = method;
+        let mut current_url = url;
+        for hop in 0..=6usize {
+            let cookie_hdr = cookie_header_for_url_slice(&working, &current_url, &default_host);
+            let mut rb = self
+                .http
+                .request(current_method.clone(), &current_url)
+                .timeout(Duration::from_secs(6))
+                .header("User-Agent", BROWSER_USER_AGENT)
+                .header("accept", "application/json, text/plain, */*")
+                .header("Referer", format!("{base_host}/codingRoot/"));
+            if !cookie_hdr.is_empty() {
+                rb = rb.header("Cookie", cookie_hdr);
+            }
+            for (k, v) in &extra_headers {
+                rb = rb.header(k.as_str(), v.as_str());
+            }
+            let resp = rb
+                .send()
+                .await
+                .map_err(|e| format!("探测代码库会话失败: {e}"))?;
+            let status = resp.status().as_u16();
+            let resp_headers = resp.headers().clone();
+            if let Ok(parsed) = reqwest::Url::parse(&current_url) {
+                let mut updates = Vec::new();
+                for v in resp_headers.get_all(reqwest::header::SET_COOKIE) {
+                    if let Ok(raw) = v.to_str() {
+                        if let Some(item) = parse_set_cookie_header(raw, &parsed) {
+                            updates.push(item);
+                        }
+                    }
+                }
+                if !updates.is_empty() {
+                    merge_cookies_in_place(&mut working, &updates);
+                }
+            }
+            if matches!(status, 301 | 302 | 303 | 307 | 308) && hop < 6 {
+                if let Some(loc) = resp_headers
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                {
+                    let next_url = reqwest::Url::parse(&current_url)
+                        .ok()
+                        .and_then(|b| b.join(loc.trim()).ok())
+                        .map(|u| u.to_string())
+                        .unwrap_or_else(|| loc.trim().to_string());
+                    current_method = Method::GET;
+                    current_url = next_url;
+                    continue;
+                }
+            }
+            if (200..300).contains(&status) {
+                return Ok(working);
+            }
+            return Err(format!("WebAPI HTTP {status}"));
+        }
+        Err("WebAPI 重定向过多".to_string())
+    }
+
+    pub async fn keep_alive_webapi_silent(&self, app: Option<&AppHandle>) -> Option<u16> {
+        let (method, url, extra_headers, _) =
+            self.resolve_endpoint_full("mr_list_open", &[], None).await;
+        let hdr_opt = if extra_headers.is_empty() {
+            None
+        } else {
+            Some(extra_headers.as_slice())
+        };
+        match self
+            .api_request_with_headers(app, method, &url, None, None, hdr_opt, true, 10, 0, true)
+            .await
+        {
+            Ok((status, _)) => Some(status),
+            Err(_) => None,
+        }
+    }
+
+    async fn format_401_error(&self, url: &str, text: &str) -> String {
+        let base_msg = truncate_chars(text, 250);
+        if is_webapi_url(url) {
+            let snapshot = self.cookies_snapshot().await;
+            let main_ok = self.probe_cookies_user_only(&snapshot).await.is_ok();
+            if main_ok {
+                return format!(
+                    "HTTP 状态码 401（代码库 Coding/WebAPI 会话未授权或已过期，DevOps 主会话仍有效；请点击「同步代码库授权」或在左侧栏重新登录）{}",
+                    if base_msg.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {base_msg}")
+                    }
+                );
+            }
+            return format!(
+                "HTTP 状态码 401（DevOps 登录会话已过期，请点击左侧栏重新「网页/扫码登录」或粘贴最新 Cookie）{}",
+                if base_msg.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(": {base_msg}")
+                }
+            );
+        }
+        format!("HTTP 状态码 401: {base_msg}")
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -509,19 +1130,45 @@ impl WorktimeEngine {
         } else {
             Some(extra_headers.as_slice())
         };
-        self.api_request_with_headers(
-            app,
-            method,
-            &url,
-            query,
-            transformed_body.as_ref(),
-            hdr_opt,
-            common_headers,
-            timeout_secs,
-            max_retries,
-            silent,
-        )
-        .await
+        let (status, text) = self
+            .api_request_with_headers(
+                app,
+                method.clone(),
+                &url,
+                query,
+                transformed_body.as_ref(),
+                hdr_opt,
+                common_headers,
+                timeout_secs,
+                max_retries,
+                silent,
+            )
+            .await?;
+
+        if status == 401 && !silent && is_webapi_url(&url) {
+            Self::log(
+                app,
+                false,
+                "🔄 [WebAPI 401 自动恢复] 检测到代码库接口返回 401，正在尝试同步 Cookie 并预热 /codingRoot/ 会话后自动重试...".to_string(),
+            );
+            if self.recover_webapi_session_on_401(app).await {
+                return self
+                    .api_request_with_headers(
+                        app,
+                        method,
+                        &url,
+                        query,
+                        transformed_body.as_ref(),
+                        hdr_opt,
+                        common_headers,
+                        timeout_secs,
+                        max_retries,
+                        silent,
+                    )
+                    .await;
+            }
+        }
+        Ok((status, text))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -550,10 +1197,10 @@ impl WorktimeEngine {
         } else {
             Some(extra_headers.as_slice())
         };
-        let (status, text) = self
+        let (mut status, mut text) = self
             .api_request_with_headers(
                 app,
-                method,
+                method.clone(),
                 &url,
                 query,
                 transformed_body.as_ref(),
@@ -564,7 +1211,35 @@ impl WorktimeEngine {
                 false,
             )
             .await?;
+        if status == 401 && is_webapi_url(&url) {
+            Self::log(
+                app,
+                false,
+                "🔄 [WebAPI 401 自动恢复] 检测到代码库接口返回 401，正在尝试同步 Cookie 并预热 /codingRoot/ 会话后自动重试...".to_string(),
+            );
+            if self.recover_webapi_session_on_401(app).await {
+                let retry_res = self
+                    .api_request_with_headers(
+                        app,
+                        method,
+                        &url,
+                        query,
+                        transformed_body.as_ref(),
+                        hdr_opt,
+                        common_headers,
+                        effective_timeout,
+                        effective_retries,
+                        false,
+                    )
+                    .await?;
+                status = retry_res.0;
+                text = retry_res.1;
+            }
+        }
         if !(200..300).contains(&status) {
+            if status == 401 {
+                return Err(self.format_401_error(&url, &text).await);
+            }
             return Err(format!(
                 "HTTP 状态码 {status}: {}",
                 truncate_chars(&text, 250)
@@ -667,21 +1342,18 @@ impl WorktimeEngine {
     }
 
     pub async fn probe_cookies_user_only(&self, cookies: &[CookieRec]) -> Result<Value, String> {
-        let cookie_hdr = cookies
-            .iter()
-            .filter(|c| !c.name.trim().is_empty())
-            .map(|c| format!("{}={}", c.name.trim(), c.value.trim()))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let default_host = self.api_config().await.host_only();
+        let (method, url, extra_headers, _) = self.resolve_endpoint_full("user_info", &[], None).await;
+        let cookie_hdr = cookie_header_for_url_slice(cookies, &url, &default_host);
         if cookie_hdr.is_empty() {
             return Err("Cookie 为空".to_string());
         }
-        let (method, url, extra_headers, _) = self.resolve_endpoint_full("user_info", &[], None).await;
         let mut rb = self
             .http
             .request(method, &url)
             .timeout(Duration::from_secs(6))
             .header("Cookie", cookie_hdr)
+            .header("User-Agent", BROWSER_USER_AGENT)
             .header("accept", "application/json, text/plain, */*");
         for (k, v) in extra_headers {
             rb = rb.header(k.as_str(), v.as_str());
