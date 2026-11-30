@@ -169,6 +169,11 @@ export function WorkAttendancePage() {
   const [showToken, setShowToken] = useState(false);
   const [draft, setDraft] = useState<AttendanceConfig>(() => config ?? buildDefaultConfig());
   const [draftDirty, setDraftDirty] = useState(false);
+  const [jobNumberInput, setJobNumberInput] = useState<string>(() =>
+    config?.jobNumber && config.jobNumber > 0 && config.jobNumber <= 2147483647
+      ? String(config.jobNumber)
+      : "",
+  );
   const [heartbeatInput, setHeartbeatInput] = useState<string>(() =>
     String(config?.heartbeatIntervalSecs ?? 300),
   );
@@ -195,8 +200,11 @@ export function WorkAttendancePage() {
     if (!draftDirty || !draftHydratedRef.current) {
       draftHydratedRef.current = true;
       setDraft(config);
+      setJobNumberInput(
+        config.jobNumber > 0 && config.jobNumber <= 2147483647 ? String(config.jobNumber) : "",
+      );
       setHeartbeatInput(String(config.heartbeatIntervalSecs ?? 300));
-      if (!config.jobNumber || !config.xToken.trim()) {
+      if (!config.jobNumber || config.jobNumber > 2147483647 || !config.xToken.trim()) {
         setShowSettings(true);
       }
     } else {
@@ -313,11 +321,31 @@ export function WorkAttendancePage() {
     };
   }, [snapshot, selectedMonth, currentMonth]);
 
+  const parseJobNumberInput = (raw: string): { value: number; overflow: boolean; invalid: boolean } => {
+    const trimmed = raw.trim();
+    if (!trimmed) return { value: 0, overflow: false, invalid: false };
+    if (!/^\d+$/.test(trimmed)) return { value: 0, overflow: false, invalid: true };
+    if (trimmed.length > 10) return { value: 0, overflow: true, invalid: true };
+    const n = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(n) || n <= 0) return { value: 0, overflow: false, invalid: true };
+    if (n > 2147483647) return { value: 0, overflow: true, invalid: true };
+    return { value: n, overflow: false, invalid: false };
+  };
+
+  const jobNumCheck = parseJobNumberInput(jobNumberInput);
+
   const handleRefresh = async (year = selectedYear) => {
-    const jobNum = draft.jobNumber || config?.jobNumber || 0;
-    if (!jobNum) {
+    if (jobNumberInput.trim() && jobNumCheck.invalid) {
       setShowSettings(true);
-      toast.warning("请先填写员工工号 (jobNumber)");
+      toast.warning(
+        "员工工号 (jobNumber) 必须为 1~2147483647 范围内的数字工号（如 30001398），请勿填写身份证号或手机号",
+      );
+      return;
+    }
+    const jobNum = jobNumCheck.value || config?.jobNumber || 0;
+    if (!jobNum || jobNum > 2147483647) {
+      setShowSettings(true);
+      toast.warning("请先填写有效的数字员工工号 (jobNumber，如 30001398)");
       return;
     }
     if (!(draft.xToken || config?.xToken || "").trim()) {
@@ -381,6 +409,12 @@ export function WorkAttendancePage() {
   };
 
   const handleSaveConfig = async () => {
+    if (jobNumberInput.trim() && jobNumCheck.invalid) {
+      toast.warning(
+        "员工工号 (jobNumber) 必须为 1~2147483647 范围内的数字工号（如 30001398），请勿填写身份证号或手机号",
+      );
+      return;
+    }
     setSavingCfg(true);
     try {
       const parsedInterval = Number.parseInt(heartbeatInput.trim(), 10);
@@ -389,10 +423,11 @@ export function WorkAttendancePage() {
         : 300;
       const saved = await saveAttendanceConfig({
         ...draft,
-        jobNumber: Number(draft.jobNumber) || 0,
+        jobNumber: jobNumCheck.value,
         heartbeatIntervalSecs: safeInterval,
       });
       setDraft(saved);
+      setJobNumberInput(saved.jobNumber > 0 ? String(saved.jobNumber) : "");
       setHeartbeatInput(String(saved.heartbeatIntervalSecs));
       setDraftDirty(false);
       toast.success("考勤与提醒配置已保存");
@@ -610,14 +645,31 @@ export function WorkAttendancePage() {
               <label className="block text-xs">
                 <span className="mb-1 block font-medium text-slate-600">员工工号 (jobNumber)</span>
                 <input
-                  type="number"
-                  value={draft.jobNumber || ""}
-                  onChange={(e) =>
-                    editDraft((d) => ({ ...d, jobNumber: Number(e.target.value) || 0 }))
-                  }
-                  placeholder="例如：30001398"
-                  className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs focus:border-blue-400 focus:outline-none"
+                  type="text"
+                  inputMode="numeric"
+                  value={jobNumberInput}
+                  onChange={(e) => {
+                    const nextStr = e.target.value;
+                    setJobNumberInput(nextStr);
+                    const chk = parseJobNumberInput(nextStr);
+                    editDraft((d) => ({ ...d, jobNumber: chk.value }));
+                  }}
+                  placeholder="例如：30001398（勿填身份证号）"
+                  className={`w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs focus:outline-none ${
+                    jobNumberInput.trim() && jobNumCheck.invalid
+                      ? "border-red-400 bg-red-50/40 focus:border-red-500"
+                      : "border-slate-200 focus:border-blue-400"
+                  }`}
                 />
+                {jobNumberInput.trim() && jobNumCheck.invalid ? (
+                  <span className="mt-1 block text-[11px] text-red-600">
+                    工号需为 1~2147483647 的数字（如 30001398），请勿填入身份证号或手机号
+                  </span>
+                ) : (
+                  <span className="mt-1 block text-[11px] text-slate-400">
+                    填写考勤系统数字工号（如 30001398），不要填写 18 位身份证号
+                  </span>
+                )}
               </label>
 
               <label className="block text-xs">

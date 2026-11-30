@@ -253,11 +253,41 @@ pub struct AttendancePushResult {
     pub sent_content: String,
 }
 
+const MAX_JOB_NUMBER: i64 = i32::MAX as i64;
+
+fn is_valid_job_number(n: i64) -> bool {
+    (1..=MAX_JOB_NUMBER).contains(&n)
+}
+
+fn infer_job_number_from_last_user(lu: &Value) -> Option<i64> {
+    let candidates = [
+        lu.get("jobNumber"),
+        lu.get("user").and_then(|u| u.get("jobNumber")),
+        lu.get("user").and_then(|u| u.get("jobNo")),
+        lu.get("user").and_then(|u| u.get("employeeNo")),
+        lu.get("erp"),
+        lu.get("user").and_then(|u| u.get("userErp")),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        let s = val_as_str(cand);
+        if let Ok(n) = s.trim().parse::<i64>() {
+            if is_valid_job_number(n) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
 fn attendance_path(root: &Path) -> PathBuf {
     meta_dir(root).join("attendance.json")
 }
 
 fn normalize_attendance_config(cfg: &mut AttendanceConfig) {
+    if cfg.job_number != 0 && !is_valid_job_number(cfg.job_number) {
+        cfg.job_number = 0;
+        cfg.cached_snapshot = None;
+    }
     if cfg.api_url.trim().is_empty() {
         cfg.api_url = default_api_url();
     } else {
@@ -738,7 +768,12 @@ pub async fn fetch_attendance_detail(
     year: i32,
 ) -> Result<Value, String> {
     if job_number <= 0 {
-        return Err("请先配置有效的员工工号 (jobNumber)".to_string());
+        return Err("请先配置有效的员工工号 (jobNumber，如 30001398)".to_string());
+    }
+    if job_number > MAX_JOB_NUMBER {
+        return Err(format!(
+            "员工工号 ({job_number}) 超出 32 位整数范围，请填写数字员工工号（如 30001398），勿填写身份证号或手机号"
+        ));
     }
     let token = x_token.trim();
     if token.is_empty() {
@@ -924,7 +959,12 @@ async fn query_and_save_attendance(
     let root = data_root_dir(app)?;
     let mut cfg = load_attendance_config_from_root(&root)?;
     if let Some(j) = job_opt {
-        if j > 0 {
+        if j != 0 {
+            if !is_valid_job_number(j) {
+                return Err(format!(
+                    "员工工号 ({j}) 超出 32 位整数范围，请填写数字员工工号（如 30001398），勿填写身份证号或手机号"
+                ));
+            }
             cfg.job_number = j;
         }
     }
@@ -1006,7 +1046,7 @@ pub async fn tick_attendance_background(app: AppHandle) {
     let Ok(cfg) = load_attendance_config_from_root(&root) else {
         return;
     };
-    if !cfg.enabled || cfg.x_token.trim().is_empty() || cfg.job_number <= 0 || cfg.token_status == "expired" {
+    if !cfg.enabled || cfg.x_token.trim().is_empty() || !is_valid_job_number(cfg.job_number) || cfg.token_status == "expired" {
         return;
     }
 
@@ -1158,6 +1198,7 @@ const ATTENDANCE_LOGIN_INIT_SCRIPT: &str = r#"
   window.__lwAttInitInstalled = true;
   try {
     document.cookie = "__lw_att_xtoken=; path=/; max-age=0";
+    document.cookie = "__lw_att_jobnum=; path=/; max-age=0";
   } catch (_) {}
 
   function saveToken(tok) {
@@ -1170,8 +1211,10 @@ const ATTENDANCE_LOGIN_INIT_SCRIPT: &str = r#"
 
   function saveJobNumber(num) {
     try {
-      var n = parseInt(String(num || ""), 10);
-      if (isFinite(n) && n > 0) {
+      var s = String(num || "").trim();
+      if (!/^\d{1,10}$/.test(s)) return;
+      var n = parseInt(s, 10);
+      if (isFinite(n) && n > 0 && n <= 2147483647) {
         document.cookie = "__lw_att_jobnum=" + n + "; path=/; max-age=3600";
       }
     } catch (_) {}
@@ -1194,11 +1237,24 @@ const ATTENDANCE_LOGIN_INIT_SCRIPT: &str = r#"
     } catch (_) {}
   }
 
+  function extractJobFromObj(obj) {
+    if (!obj || typeof obj !== "object") return;
+    if (obj.jobNumber) saveJobNumber(obj.jobNumber);
+    if (obj.jobNo) saveJobNumber(obj.jobNo);
+    if (obj.employeeNo) saveJobNumber(obj.employeeNo);
+    if (obj.userInfo && typeof obj.userInfo === "object") {
+      if (obj.userInfo.jobNumber) saveJobNumber(obj.userInfo.jobNumber);
+      if (obj.userInfo.jobNo) saveJobNumber(obj.userInfo.jobNo);
+      if (obj.userInfo.employeeNo) saveJobNumber(obj.userInfo.employeeNo);
+    }
+  }
+
   function inspectBody(body) {
     if (!body || typeof body !== "string") return;
     try {
       var obj = JSON.parse(body);
-      if (obj && obj.jobNumber) saveJobNumber(obj.jobNumber);
+      extractJobFromObj(obj);
+      if (obj && obj.data && typeof obj.data === "object") extractJobFromObj(obj.data);
     } catch (_) {}
   }
 
@@ -1212,6 +1268,8 @@ const ATTENDANCE_LOGIN_INIT_SCRIPT: &str = r#"
         if (typeof obj.data.xToken === "string") saveToken(obj.data.xToken);
         else if (typeof obj.data.token === "string") saveToken(obj.data.token);
       }
+      extractJobFromObj(obj);
+      if (obj.data && typeof obj.data === "object") extractJobFromObj(obj.data);
     } catch (_) {}
   }
 
@@ -1258,7 +1316,7 @@ const ATTENDANCE_LOGIN_INIT_SCRIPT: &str = r#"
       try {
         var hdr = this.getResponseHeader && (this.getResponseHeader("X-token") || this.getResponseHeader("x-token"));
         if (hdr) saveToken(hdr);
-        if (typeof this.responseText === "string" && this.responseText.indexOf("token") !== -1) {
+        if (typeof this.responseText === "string" && (this.responseText.indexOf("token") !== -1 || this.responseText.indexOf("jobNumber") !== -1)) {
           inspectResponseJson(this.responseText);
         }
       } catch (_) {}
@@ -1279,6 +1337,16 @@ const ATTENDANCE_LOGIN_INIT_SCRIPT: &str = r#"
         try {
           var hdr = resp && resp.headers && resp.headers.get && (resp.headers.get("X-token") || resp.headers.get("x-token"));
           if (hdr) saveToken(hdr);
+          if (resp && typeof resp.clone === "function") {
+            var ct = (resp.headers && resp.headers.get && resp.headers.get("content-type")) || "";
+            if (ct.indexOf("json") !== -1) {
+              resp.clone().text().then(function (t) {
+                if (t && (t.indexOf("token") !== -1 || t.indexOf("jobNumber") !== -1)) {
+                  inspectResponseJson(t);
+                }
+              }).catch(function () {});
+            }
+          }
         } catch (_) {}
         scanStorage();
         return resp;
@@ -1316,7 +1384,7 @@ fn extract_attendance_from_window(
             }
         } else if name == "__lw_att_jobnum" {
             if let Ok(n) = val.parse::<i64>() {
-                if n > 0 {
+                if is_valid_job_number(n) {
                     job_num = Some(n);
                 }
             }
@@ -1332,6 +1400,7 @@ fn spawn_attendance_login_watcher(
     prev_expired_token: Option<String>,
 ) {
     tauri::async_runtime::spawn(async move {
+        let mut token_wait_grace: u8 = 0;
         for _ in 0..300 {
             tokio::time::sleep(Duration::from_millis(1000)).await;
             if ATTENDANCE_WATCH_GEN.load(Ordering::SeqCst) != watch_id {
@@ -1346,6 +1415,18 @@ fn spawn_attendance_login_watcher(
             };
             if prev_expired_token.as_deref() == Some(tok.as_str()) {
                 continue;
+            }
+
+            if job_opt.is_none() && token_wait_grace < 2 {
+                let already_has_job = data_root_dir(&app)
+                    .ok()
+                    .and_then(|r| load_attendance_config_from_root(&r).ok())
+                    .map(|c| is_valid_job_number(c.job_number))
+                    .unwrap_or(false);
+                if !already_has_job {
+                    token_wait_grace += 1;
+                    continue;
+                }
             }
 
             if ATTENDANCE_WATCH_GEN
@@ -1366,21 +1447,14 @@ fn spawn_attendance_login_watcher(
                     cfg.token_status = "valid".to_string();
                     cfg.token_updated_at = now_iso();
                     if let Some(j) = job_opt {
-                        if j > 0 {
+                        if is_valid_job_number(j) {
                             cfg.job_number = j;
                         }
-                    } else if cfg.job_number <= 0 {
+                    } else if !is_valid_job_number(cfg.job_number) {
                         if let Ok(settings) = load_settings_sync(&app) {
                             if let Some(lu) = settings.last_user {
-                                let erp = lu
-                                    .get("erp")
-                                    .or_else(|| lu.get("user").and_then(|u| u.get("userErp")))
-                                    .map(val_as_str)
-                                    .unwrap_or_default();
-                                if let Ok(n) = erp.trim().parse::<i64>() {
-                                    if n > 0 {
-                                        cfg.job_number = n;
-                                    }
+                                if let Some(n) = infer_job_number_from_last_user(&lu) {
+                                    cfg.job_number = n;
                                 }
                             }
                         }
@@ -1391,7 +1465,7 @@ fn spawn_attendance_login_watcher(
                         rt.last_ping_at = None;
                     }
                     let _ = app.emit("attendance-login-succeeded", &cfg);
-                    if cfg.job_number > 0 {
+                    if is_valid_job_number(cfg.job_number) {
                         let _ = query_and_save_attendance(&app, None, None, false).await;
                     }
                 }
@@ -1409,18 +1483,12 @@ fn spawn_attendance_login_watcher(
 pub fn get_attendance_config(app: AppHandle) -> Result<AttendanceConfig, String> {
     let root = data_root_dir(&app)?;
     let mut cfg = load_attendance_config_from_root(&root)?;
-    if cfg.job_number <= 0 {
+    if !is_valid_job_number(cfg.job_number) {
+        cfg.job_number = 0;
         if let Ok(settings) = load_settings_sync(&app) {
             if let Some(lu) = settings.last_user {
-                let erp = lu
-                    .get("erp")
-                    .or_else(|| lu.get("user").and_then(|u| u.get("userErp")))
-                    .map(val_as_str)
-                    .unwrap_or_default();
-                if let Ok(n) = erp.trim().parse::<i64>() {
-                    if n > 0 {
-                        cfg.job_number = n;
-                    }
+                if let Some(n) = infer_job_number_from_last_user(&lu) {
+                    cfg.job_number = n;
                 }
             }
         }
@@ -1433,6 +1501,12 @@ pub fn save_attendance_config(
     app: AppHandle,
     mut config: AttendanceConfig,
 ) -> Result<AttendanceConfig, String> {
+    if config.job_number < 0 || config.job_number > MAX_JOB_NUMBER {
+        return Err(
+            "员工工号 (jobNumber) 必须为 1~2147483647 范围内的数字工号（如 30001398），请勿填写身份证号或手机号"
+                .to_string(),
+        );
+    }
     let root = data_root_dir(&app)?;
     let existing = load_attendance_config_from_root(&root).unwrap_or_default();
     let job_changed = config.job_number != existing.job_number;
@@ -1525,7 +1599,9 @@ pub async fn open_attendance_login_window(
     let title = "考勤扫码登录（登录成功后将自动捕获 X-token 并同步）";
 
     if let Some(win) = app.get_webview_window("attendance-login") {
-        let _ = win.eval("document.cookie='__lw_att_xtoken=; path=/; max-age=0';");
+        let _ = win.eval(
+            "document.cookie='__lw_att_xtoken=; path=/; max-age=0';document.cookie='__lw_att_jobnum=; path=/; max-age=0';",
+        );
         let _ = win.set_title(title);
         let _ = win.navigate(url.clone());
         let _ = win.show();
@@ -1600,7 +1676,7 @@ pub async fn capture_attendance_login_token(app: AppHandle) -> Result<Attendance
     cfg.token_status = "valid".to_string();
     cfg.token_updated_at = now_iso();
     if let Some(j) = job_opt {
-        if j > 0 {
+        if is_valid_job_number(j) {
             cfg.job_number = j;
         }
     }
@@ -1608,7 +1684,7 @@ pub async fn capture_attendance_login_token(app: AppHandle) -> Result<Attendance
     let _ = win.close();
     let _ = app.emit("attendance-login-closed", json!({ "closed": true }));
     let _ = app.emit("attendance-login-succeeded", &cfg);
-    if cfg.job_number > 0 {
+    if is_valid_job_number(cfg.job_number) {
         let _ = query_and_save_attendance(&app, None, None, false).await;
         cfg = load_attendance_config_from_root(&root).unwrap_or(cfg);
     }
@@ -1881,5 +1957,43 @@ mod tests {
         let loaded = load_attendance_config_from_root(dir.path()).unwrap();
         assert_eq!(loaded.job_number, 30001398);
         assert_eq!(loaded.heartbeat_interval_secs, 300);
+    }
+
+    #[test]
+    fn test_job_number_int32_guard_and_self_heal() {
+        // 18-digit ID card number in DevOps `erp` must never be inferred as int32 jobNumber
+        let lu_id_card = json!({
+            "erp": "610126199009021412",
+            "user": { "userErp": "610126199009021412" }
+        });
+        assert_eq!(infer_job_number_from_last_user(&lu_id_card), None);
+
+        // Explicit valid jobNumber in user payload is preferred over ID card erp
+        let lu_with_job = json!({
+            "erp": "610126199009021412",
+            "user": { "jobNumber": "30001398", "userErp": "610126199009021412" }
+        });
+        assert_eq!(infer_job_number_from_last_user(&lu_with_job), Some(30001398));
+
+        // Previously polluted attendance.json containing an 18-digit number self-heals to 0
+        let mut cfg = AttendanceConfig::default();
+        cfg.job_number = 610126199009021400;
+        normalize_attendance_config(&mut cfg);
+        assert_eq!(cfg.job_number, 0);
+
+        // fetch_attendance_detail rejects > i32::MAX immediately before hitting network
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(fetch_attendance_detail(
+                "http://127.0.0.1:1/unused",
+                "tok",
+                610126199009021400,
+                2026,
+            ))
+            .unwrap_err();
+        assert!(err.contains("32 位整数") || err.contains("身份证号"));
     }
 }
