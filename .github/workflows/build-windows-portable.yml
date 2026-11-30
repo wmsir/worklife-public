@@ -65,7 +65,8 @@ jobs:
       - name: Run Rust unit tests
         run: |
           $manifest = (Resolve-Path "src-tauri\windows\app.manifest").Path
-          $env:RUSTFLAGS = "-C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTINPUT:`"$manifest`""
+          $sep = [char]0x1f
+          $env:CARGO_ENCODED_RUSTFLAGS = "-C${sep}link-arg=/MANIFEST:EMBED${sep}-C${sep}link-arg=/MANIFESTINPUT:$manifest"
           cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Build single-file portable LifeWork.exe

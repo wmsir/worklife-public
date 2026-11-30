@@ -347,7 +347,7 @@ pub fn base64_decode(raw: &str) -> Result<Vec<u8>, String> {
     if clean.is_empty() {
         return Ok(Vec::new());
     }
-    while !clean.len().is_multiple_of(4) {
+    while clean.len() % 4 != 0 {
         clean.push(b'=');
     }
 
