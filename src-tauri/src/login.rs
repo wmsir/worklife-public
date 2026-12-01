@@ -611,6 +611,16 @@ pub async fn auto_login(app: AppHandle) -> Result<Value, String> {
 #[tauri::command]
 pub async fn whoami(app: AppHandle) -> Result<Value, String> {
     let state = app.state::<Sidecar>();
+    state.ensure_initialized(&app).await?;
+    // When not yet verified in this session (e.g. app startup offline check), run a fast
+    // single-shot silent probe first so offline startups don't spam retry/network logs.
+    if !state.is_authenticated().await {
+        let cookies = state.cookies_snapshot().await;
+        if cookies.is_empty() {
+            return Err("未登录：请先登录 DevOps".to_string());
+        }
+        state.probe_cookies_user_only(&cookies).await?;
+    }
     let info = state
         .call(
             &app,

@@ -1132,8 +1132,13 @@ mod tests {
             assert_eq!(probed["userErp"], json!("100001199001010001"));
 
             // 3. Apply cookies + whoami syncs personal info, orgName, memberCount, capacity
+            assert!(!engine.is_authenticated().await);
             engine.set_cookies(good_cookies).await;
+            assert!(!engine.is_authenticated().await);
             let info = engine.whoami(None).await.unwrap();
+            assert!(engine.is_authenticated().await);
+            engine.clear_authenticated_user().await;
+            assert!(!engine.is_authenticated().await);
             assert_eq!(info["realName"], json!("测试用户"));
             assert_eq!(info["orgName"], json!("研发交付一部"));
             assert_eq!(info["erp"], json!("100001199001010001"));

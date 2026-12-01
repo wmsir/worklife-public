@@ -508,6 +508,15 @@ impl WorktimeEngine {
         !self.state.read().await.cookies.is_empty()
     }
 
+    pub async fn is_authenticated(&self) -> bool {
+        let st = self.state.read().await;
+        !st.cookies.is_empty() && st.current_user.is_some()
+    }
+
+    pub async fn clear_authenticated_user(&self) {
+        self.state.write().await.current_user = None;
+    }
+
     pub async fn require_logged_in(&self) -> Result<(), String> {
         if !self.has_cookies().await {
             return Err("未登录：请先登录 DevOps".to_string());

@@ -991,7 +991,13 @@ export const useAttendanceStore = create<AttendanceStoreState>((set, get) => ({
         snapshot: cfg.cachedSnapshot ?? null,
         initialized: true,
       });
-      if (cfg.enabled && cfg.jobNumber > 0 && cfg.xToken.trim()) {
+      if (
+        cfg.enabled &&
+        cfg.jobNumber > 0 &&
+        cfg.xToken.trim() &&
+        cfg.tokenStatus !== "expired" &&
+        cfg.tokenStatus !== "unconfigured"
+      ) {
         void get()
           .refreshAttendance(undefined, undefined, true)
           .catch(() => {});

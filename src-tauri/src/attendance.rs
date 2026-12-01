@@ -35,10 +35,19 @@ static ATTENDANCE_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 
 #[derive(Default)]
 struct AttendanceRuntimeTracker {
+    session_verified: bool,
     last_ping_at: Option<Instant>,
     last_past_alert_date: String,
     last_evening_alert_date: String,
     last_expired_alert_token: String,
+}
+
+fn should_run_attendance_heartbeat(cfg: &AttendanceConfig, session_verified: bool) -> bool {
+    session_verified
+        && cfg.enabled
+        && !cfg.x_token.trim().is_empty()
+        && is_valid_job_number(cfg.job_number)
+        && cfg.token_status == "valid"
 }
 
 static ATTENDANCE_RUNTIME: LazyLock<Mutex<AttendanceRuntimeTracker>> =
@@ -990,6 +999,7 @@ async fn query_and_save_attendance(
             }
             save_attendance_config_to_root(&root, &cfg)?;
             if let Ok(mut rt) = ATTENDANCE_RUNTIME.lock() {
+                rt.session_verified = true;
                 rt.last_ping_at = Some(Instant::now());
                 rt.last_expired_alert_token.clear();
             }
@@ -1014,6 +1024,7 @@ async fn query_and_save_attendance(
                 let _ = save_attendance_config_to_root(&root, &cfg);
                 let token_fp = cfg.x_token.clone();
                 let should_emit = if let Ok(mut rt) = ATTENDANCE_RUNTIME.lock() {
+                    rt.session_verified = false;
                     if rt.last_expired_alert_token != token_fp {
                         rt.last_expired_alert_token = token_fp;
                         true
@@ -1046,7 +1057,12 @@ pub async fn tick_attendance_background(app: AppHandle) {
     let Ok(cfg) = load_attendance_config_from_root(&root) else {
         return;
     };
-    if !cfg.enabled || cfg.x_token.trim().is_empty() || !is_valid_job_number(cfg.job_number) || cfg.token_status == "expired" {
+    let session_verified = ATTENDANCE_RUNTIME
+        .lock()
+        .map(|rt| rt.session_verified)
+        .unwrap_or(false);
+    // 仅在当前会话已检测到考勤登录/校验成功后才执行后台保活
+    if !should_run_attendance_heartbeat(&cfg, session_verified) {
         return;
     }
 
@@ -1527,7 +1543,14 @@ pub fn save_attendance_config(
     save_attendance_config_to_root(&root, &config)?;
     if let Ok(mut rt) = ATTENDANCE_RUNTIME.lock() {
         rt.last_expired_alert_token.clear();
-        if job_changed || token_changed {
+        if !config.enabled
+            || config.x_token.trim().is_empty()
+            || !is_valid_job_number(config.job_number)
+        {
+            rt.session_verified = false;
+            rt.last_ping_at = None;
+        } else if job_changed || token_changed {
+            rt.session_verified = false;
             rt.last_ping_at = None;
         }
     }
@@ -1699,6 +1722,11 @@ pub fn logout_attendance(app: AppHandle) -> Result<AttendanceConfig, String> {
     cfg.token_status = "unconfigured".to_string();
     cfg.token_updated_at.clear();
     save_attendance_config_to_root(&root, &cfg)?;
+    if let Ok(mut rt) = ATTENDANCE_RUNTIME.lock() {
+        rt.session_verified = false;
+        rt.last_ping_at = None;
+        rt.last_expired_alert_token.clear();
+    }
     Ok(cfg)
 }
 
@@ -1995,5 +2023,22 @@ mod tests {
             ))
             .unwrap_err();
         assert!(err.contains("32 位整数") || err.contains("身份证号"));
+    }
+
+    #[test]
+    fn test_attendance_heartbeat_requires_verified_session() {
+        let mut cfg = AttendanceConfig::default();
+        cfg.enabled = true;
+        cfg.job_number = 30001398;
+        cfg.x_token = "tok-abc".into();
+        cfg.token_status = "valid".into();
+
+        // Unverified session (e.g. cold startup with cached token before login verified) must NOT run heartbeat
+        assert!(!should_run_attendance_heartbeat(&cfg, false));
+        // Verified session with valid token runs heartbeat
+        assert!(should_run_attendance_heartbeat(&cfg, true));
+        // Expired token stops heartbeat even if flag was true
+        cfg.token_status = "expired".into();
+        assert!(!should_run_attendance_heartbeat(&cfg, true));
     }
 }

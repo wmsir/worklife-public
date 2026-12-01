@@ -1097,7 +1097,7 @@ export function Layout() {
               title="全局命令面板 (Ctrl+K)"
             >
               <Command className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
-              <span className="lw-kbd hidden @[740px]:inline">Ctrl+K</span>
+              <span className="lw-kbd hidden @[960px]:inline">Ctrl+K</span>
             </button>
 
             <button
@@ -1111,7 +1111,7 @@ export function Layout() {
               title="全局随手草稿板 (快捷键 Alt+S)"
             >
               <NotebookPen className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
-              <span className="hidden @[740px]:inline">随手贴</span>
+              <span className="hidden @[960px]:inline">随手贴</span>
             </button>
 
             <button
@@ -1122,13 +1122,13 @@ export function Layout() {
             >
               <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>速记</span>
-              <span className="hidden rounded bg-blue-500/80 px-1 font-mono text-[10px] @[1040px]:inline">
+              <span className="hidden rounded bg-blue-500/80 px-1 font-mono text-[10px] @[1120px]:inline">
                 Alt+N
               </span>
             </button>
 
             {/* 全局搜索 */}
-            <div className="relative w-36 shrink-0 transition-[width] duration-150 @[680px]:w-44 @[960px]:w-56 @[1180px]:w-68">
+            <div className="relative w-32 shrink-0 transition-[width] duration-150 @[880px]:w-40 @[1080px]:w-52 @[1240px]:w-64">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"

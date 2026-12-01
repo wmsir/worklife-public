@@ -46,15 +46,12 @@ pub fn run() {
                         format!("{secs} 秒")
                     }
                 };
-                // 等待前端初始化并挂载 wt-log 监听器，确保首条保活日志可见
+                // 等待前端初始化并挂载 wt-log 监听器
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 let _ = handle.state::<sidecar::Sidecar>().ensure_initialized(&handle).await;
                 let mut was_logged_in = false;
                 let mut last_ping_at: Option<Instant> = None;
                 let mut last_mouse_nudge_at: Option<Instant> = None;
-                let mut pending_initial_ping = false;
-                let mut last_settings_probe = Instant::now() - Duration::from_secs(60);
-                let mut cached_settings_has = false;
                 let mut seq: u64 = 0;
 
                 loop {
@@ -71,24 +68,12 @@ pub fn run() {
                     };
                     let mouse_interval_label = format_interval(mouse_interval_secs);
 
-                    let mut is_logged_in = sc.has_cookies().await;
-                    if !is_logged_in {
-                        if last_settings_probe.elapsed() >= Duration::from_secs(30) {
-                            last_settings_probe = Instant::now();
-                            cached_settings_has = settings::load_settings_sync(&handle)
-                                .map(|s| !s.cookies.is_empty())
-                                .unwrap_or(false);
-                            if cached_settings_has {
-                                let _ = sc.ensure_initialized(&handle).await;
-                            }
-                        }
-                        is_logged_in = sc.has_cookies().await || cached_settings_has;
-                    }
+                    // 仅在检测到 DevOps 登录验证成功后才执行会话保活；未登录不发起任何保活请求
+                    let is_logged_in = sc.is_authenticated().await;
 
                     if !is_logged_in {
                         was_logged_in = false;
                         last_ping_at = None;
-                        pending_initial_ping = false;
                         if mouse_nudge_enabled {
                             if last_mouse_nudge_at.is_none() {
                                 last_mouse_nudge_at = Some(Instant::now());
@@ -119,10 +104,13 @@ pub fn run() {
                     }
 
                     if !was_logged_in {
+                        // 刚确认登录成功：以当前时刻作为起始计时，等待完整保活周期后再发起下次心跳
                         was_logged_in = true;
-                        pending_initial_ping = true;
-                        last_ping_at = None;
-                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        last_ping_at = Some(Instant::now());
+                        if mouse_nudge_enabled && last_mouse_nudge_at.is_none() {
+                            last_mouse_nudge_at = Some(Instant::now());
+                        }
+                        tokio::time::sleep(Duration::from_secs(5)).await;
                         continue;
                     }
 
@@ -152,14 +140,9 @@ pub fn run() {
                         last_mouse_nudge_at = None;
                     }
 
-                    let should_fire = if pending_initial_ping {
-                        pending_initial_ping = false;
-                        true
-                    } else {
-                        last_ping_at
-                            .map(|t| t.elapsed() >= Duration::from_secs(interval_secs))
-                            .unwrap_or(true)
-                    };
+                    let should_fire = last_ping_at
+                        .map(|t| t.elapsed() >= Duration::from_secs(interval_secs))
+                        .unwrap_or(false);
 
                     if !should_fire {
                         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -194,12 +177,29 @@ pub fn run() {
                                 ),
                             );
                         }
-                        Err(e) => sidecar::emit_app_log(
-                            &handle,
-                            format!(
-                                "⚠️ [后台保活 #{seq}] 保活请求异常（下次重试约 {interval_label} 后）: {e}"
-                            ),
-                        ),
+                        Err(e) => {
+                            let is_auth_expired = e.contains("会话已失效")
+                                || e.contains("401")
+                                || e.contains("未登录");
+                            if is_auth_expired {
+                                sc.clear_authenticated_user().await;
+                                was_logged_in = false;
+                                last_ping_at = None;
+                                sidecar::emit_app_log(
+                                    &handle,
+                                    format!(
+                                        "⚠️ [后台保活 #{seq}] 会话已失效，已自动暂停保活直到重新登录: {e}"
+                                    ),
+                                );
+                            } else {
+                                sidecar::emit_app_log(
+                                    &handle,
+                                    format!(
+                                        "⚠️ [后台保活 #{seq}] 保活请求异常（下次重试约 {interval_label} 后）: {e}"
+                                    ),
+                                );
+                            }
+                        }
                     }
 
                     if mouse_nudge_enabled && mouse_sync_with_ping {
