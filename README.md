@@ -65,3 +65,14 @@ npm run app:portable
 
 - 工作区数据默认保存在可执行文件同级的 `.lifework`（或用户自定义的数据根目录），业务数据与配置均为明文 JSON / Markdown，方便离线迁移与版本控制。
 - 强烈建议在「网盘备份 (`/backup`)」中开启定时本地镜像或 WebDAV ZIP 快照备份。
+
+---
+
+## 📄 开源协议与商业授权 / License
+
+> Required Notice: Copyright (c) 2026 FWPT.CN (wmsir) (https://fwpt.cn)
+
+本项目采用 **「源码可见 · 禁止商用 + 商业授权 / 收益分成」** 双协议模式：
+
+- **非商业使用**：源码基于 [PolyForm Noncommercial License 1.0.0](./LICENSE) 开放，允许个人学习、研究与非商业自用，**严禁任何未经授权的商业使用、商用分发、SaaS 托管或广告/内购/订阅变现**。
+- **商业授权与分成合作**：如需商用部署、二次开发变现或游戏/产品联运，请先查阅 [COMMERCIAL-LICENSE.md](./COMMERCIAL-LICENSE.md) 并联系版权方 **FWPT.CN (wmsir)** 取得书面商业授权或签署收益分成合作协议（邮箱：`admin@fwpt.cn` ｜ 官网：https://fwpt.cn）。
