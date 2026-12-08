@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ApiConfig,
   AttendanceConfig,
+  AttendanceHistorySummary,
+  AttendanceHistorySyncResult,
   AttendanceMissAlertEvent,
   AttendancePushResult,
   AttendanceYearSnapshot,
@@ -543,6 +545,55 @@ export const api = {
   sendAttendanceReminder: (customContent?: string | null) =>
     invoke<AttendancePushResult>("send_attendance_reminder", {
       customContent: customContent ?? null,
+    }),
+  getAttendanceHistorySummary: (params?: {
+    jobNumber?: number | null;
+    hourlyRate?: number | null;
+    workStartTime?: string | null;
+    workEndTime?: string | null;
+    calcMode?: string | null;
+  }) =>
+    invoke<AttendanceHistorySummary>("get_attendance_history_summary", {
+      jobNumber: params?.jobNumber ?? null,
+      hourlyRate: params?.hourlyRate ?? null,
+      workStartTime: params?.workStartTime ?? null,
+      workEndTime: params?.workEndTime ?? null,
+      calcMode: params?.calcMode ?? null,
+    }),
+  loadAttendanceArchiveYear: (year: number, jobNumber?: number | null) =>
+    invoke<AttendanceYearSnapshot | null>("load_attendance_archive_year", {
+      year,
+      jobNumber: jobNumber ?? null,
+    }),
+  syncAttendanceHistoryYears: (
+    startYear: number,
+    endYear: number,
+    jobNumber?: number | null,
+  ) =>
+    invoke<AttendanceHistorySyncResult>("sync_attendance_history_years", {
+      startYear,
+      endYear,
+      jobNumber: jobNumber ?? null,
+    }),
+  deleteAttendanceArchiveYear: (year: number, jobNumber?: number | null) =>
+    invoke<AttendanceHistorySummary>("delete_attendance_archive_year", {
+      year,
+      jobNumber: jobNumber ?? null,
+    }),
+  openAttendanceHistoryDir: () => invoke<string>("open_attendance_history_dir"),
+  exportAttendanceOvertimeCsv: (params?: {
+    jobNumber?: number | null;
+    hourlyRate?: number | null;
+    workStartTime?: string | null;
+    workEndTime?: string | null;
+    calcMode?: string | null;
+  }) =>
+    invoke<string>("export_attendance_overtime_csv", {
+      jobNumber: params?.jobNumber ?? null,
+      hourlyRate: params?.hourlyRate ?? null,
+      workStartTime: params?.workStartTime ?? null,
+      workEndTime: params?.workEndTime ?? null,
+      calcMode: params?.calcMode ?? null,
     }),
 
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),

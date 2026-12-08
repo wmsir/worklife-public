@@ -1,13 +1,20 @@
 import {
   AlertTriangle,
+  Archive,
   BellRing,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  Coins,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
   Fingerprint,
+  FolderOpen,
+  History,
   KeyRound,
   ListTodo,
   LogOut,
@@ -18,8 +25,9 @@ import {
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
+  Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { confirmDialog } from "../components/ConfirmDialog";
@@ -29,11 +37,100 @@ import {
   onAttendanceLoginSucceeded,
 } from "../lib/api";
 import { todayYmd } from "../lib/date";
-import type { AttendanceConfig, AttendanceDayRecord } from "../lib/types";
+import type {
+  AttendanceConfig,
+  AttendanceDayRecord,
+  AttendanceHistorySummary,
+} from "../lib/types";
 import { useAppStore } from "../store/appStore";
 import { useAttendanceStore, useLogStore } from "../store/runtimeStore";
 
 const WEEKDAY_HEADERS = ["一", "二", "三", "四", "五", "六", "日"];
+
+function formatRmb(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return safe.toLocaleString("zh-CN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function parseHmsToSecs(raw: string): number | null {
+  const t = (raw || "").trim();
+  if (!t) return null;
+  const parts = t.split(":");
+  if (parts.length < 2 || parts.length > 3) return null;
+  const hh = Number.parseInt(parts[0], 10);
+  const mm = Number.parseInt(parts[1], 10);
+  const ss = parts.length === 3 ? Number.parseInt(parts[2], 10) : 0;
+  if (
+    !Number.isFinite(hh) ||
+    !Number.isFinite(mm) ||
+    !Number.isFinite(ss) ||
+    hh < 0 ||
+    hh > 23 ||
+    mm < 0 ||
+    mm > 59 ||
+    ss < 0 ||
+    ss > 59
+  ) {
+    return null;
+  }
+  return hh * 3600 + mm * 60 + ss;
+}
+
+function calcDayOvertimeHours(
+  day: AttendanceDayRecord,
+  workStart: string,
+  workEnd: string,
+  mode: string,
+): number {
+  if (
+    day.leaveType ||
+    day.status === "future" ||
+    day.status === "rest" ||
+    day.status === "untracked"
+  ) {
+    return 0;
+  }
+  const inS = parseHmsToSecs(day.clockIn);
+  const outRaw = parseHmsToSecs(day.clockOut);
+  const startS = parseHmsToSecs(workStart) ?? 9 * 3600;
+  const endS = parseHmsToSecs(workEnd) ?? 17 * 3600 + 30 * 60;
+
+  if (!day.isWorkday) {
+    if (inS === null || outRaw === null) return 0;
+    const effOut = outRaw < inS && outRaw < 6 * 3600 ? outRaw + 24 * 3600 : outRaw;
+    return Math.max(0, effOut - inS) / 3600;
+  }
+
+  if (outRaw === null) return 0;
+  const effOut = inS !== null && outRaw < inS && outRaw < 6 * 3600 ? outRaw + 24 * 3600 : outRaw;
+  const stdSpan = Math.max(0, endS - startS);
+
+  let secs = 0;
+  if (mode === "after_end_raw") {
+    secs = inS !== null && inS > endS ? Math.max(0, effOut - inS) : Math.max(0, effOut - endS);
+  } else if (mode === "span_excess") {
+    secs =
+      inS !== null
+        ? Math.max(0, effOut - inS - stdSpan)
+        : Math.max(0, effOut - endS);
+  } else {
+    if (inS !== null) {
+      if (inS > endS) {
+        secs = Math.max(0, effOut - inS);
+      } else {
+        const afterEnd = Math.max(0, effOut - endS);
+        const late = Math.max(0, inS - startS);
+        secs = Math.max(0, afterEnd - late);
+      }
+    } else {
+      secs = Math.max(0, effOut - endS);
+    }
+  }
+  return Math.round((secs / 3600) * 100) / 100;
+}
 
 function buildDefaultConfig(): AttendanceConfig {
   return {
@@ -48,6 +145,10 @@ function buildDefaultConfig(): AttendanceConfig {
     lastHeartbeatAt: "",
     autoRemindEnabled: true,
     eveningRemindTime: "18:30",
+    workStartTime: "09:00",
+    workEndTime: "17:30",
+    overtimeHourlyRate: 400,
+    overtimeCalcMode: "after_end_net",
     soap: {
       pushEnabled: false,
       soapUrl:
@@ -144,6 +245,7 @@ export function WorkAttendancePage() {
     refreshAttendance,
     saveAttendanceConfig,
     setAttendanceConfig,
+    setAttendanceSnapshot,
     setLoginPending,
   } = useAttendanceStore(
     useShallow((s) => ({
@@ -155,6 +257,7 @@ export function WorkAttendancePage() {
       refreshAttendance: s.refreshAttendance,
       saveAttendanceConfig: s.saveAttendanceConfig,
       setAttendanceConfig: s.setAttendanceConfig,
+      setAttendanceSnapshot: s.setAttendanceSnapshot,
       setLoginPending: s.setLoginPending,
     })),
   );
@@ -183,6 +286,218 @@ export function WorkAttendancePage() {
   const [sendingPush, setSendingPush] = useState(false);
   const [customNoticeText, setCustomNoticeText] = useState("");
   const [noticeDirty, setNoticeDirty] = useState(false);
+
+  // Historical attendance archive & overtime pay summary state
+  const [historySummary, setHistorySummary] = useState<AttendanceHistorySummary | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [syncingHistory, setSyncingHistory] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
+  const [savingOvertimeRule, setSavingOvertimeRule] = useState(false);
+  const [syncStartYear, setSyncStartYear] = useState<number>(() => Math.max(2018, currentYear - 4));
+  const [syncEndYear, setSyncEndYear] = useState<number>(() => currentYear);
+  const [expandedYears, setExpandedYears] = useState<Record<number, boolean>>({});
+  const [ruleEdits, setRuleEdits] = useState<{
+    workStart?: string;
+    workEnd?: string;
+    hourlyRate?: string;
+    calcMode?: string;
+  }>({});
+
+  const workStartTime = ruleEdits.workStart ?? config?.workStartTime ?? "09:00";
+  const workEndTime = ruleEdits.workEnd ?? config?.workEndTime ?? "17:30";
+  const overtimeCalcMode = ruleEdits.calcMode ?? config?.overtimeCalcMode ?? "after_end_net";
+  const hourlyRateInput =
+    ruleEdits.hourlyRate ?? String(config?.overtimeHourlyRate ?? 400);
+  const parsedHourlyRate = Number.parseFloat(hourlyRateInput);
+  const effectiveHourlyRate =
+    Number.isFinite(parsedHourlyRate) && parsedHourlyRate >= 0 ? parsedHourlyRate : 400;
+  const hasUnsavedRuleEdits =
+    ruleEdits.workStart !== undefined ||
+    ruleEdits.workEnd !== undefined ||
+    ruleEdits.hourlyRate !== undefined ||
+    ruleEdits.calcMode !== undefined;
+
+  const configJobNumber = config?.jobNumber || null;
+
+  const reloadHistorySummary = useCallback(
+    async (opts?: {
+      hourlyRate?: number;
+      workStartTime?: string;
+      workEndTime?: string;
+      calcMode?: string;
+    }) => {
+      setHistoryLoading(true);
+      try {
+        const res = await api.getAttendanceHistorySummary({
+          jobNumber: configJobNumber,
+          hourlyRate: opts?.hourlyRate ?? effectiveHourlyRate,
+          workStartTime: opts?.workStartTime ?? workStartTime,
+          workEndTime: opts?.workEndTime ?? workEndTime,
+          calcMode: opts?.calcMode ?? overtimeCalcMode,
+        });
+        setHistorySummary(res);
+      } catch {
+        // Ignore transient history summary error when workspace not ready
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [configJobNumber, effectiveHourlyRate, workStartTime, workEndTime, overtimeCalcMode],
+  );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void reloadHistorySummary();
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [reloadHistorySummary, snapshot?.fetchedAt]);
+
+  const selectableYears = useMemo(() => {
+    const set = new Set<number>();
+    for (let y = currentYear + 1; y >= currentYear - 10; y--) {
+      set.add(y);
+    }
+    for (const yRec of historySummary?.years ?? []) {
+      set.add(yRec.year);
+    }
+    return Array.from(set).sort((a, b) => b - a);
+  }, [currentYear, historySummary]);
+
+  const archivedYearSet = useMemo(() => {
+    return new Set((historySummary?.years ?? []).map((y) => y.year));
+  }, [historySummary]);
+
+  const handleSelectYear = async (year: number) => {
+    setSelectedYear(year);
+    try {
+      const archived = await api.loadAttendanceArchiveYear(year, config?.jobNumber || null);
+      if (archived) {
+        setAttendanceSnapshot(archived);
+        toast.info(`已从本地存档加载 ${year} 年考勤记录`);
+        return;
+      }
+    } catch {
+      // Fallback to online refresh
+    }
+    if (config?.jobNumber && config?.xToken && config?.tokenStatus !== "expired") {
+      void handleRefresh(year);
+    }
+  };
+
+  const handleSaveOvertimeRule = async () => {
+    if (!config) return;
+    if (!Number.isFinite(parsedHourlyRate) || parsedHourlyRate < 0) {
+      toast.warning("请输入有效的每小时加班费金额（>= 0）");
+      return;
+    }
+    setSavingOvertimeRule(true);
+    try {
+      const saved = await saveAttendanceConfig({
+        ...config,
+        workStartTime,
+        workEndTime,
+        overtimeHourlyRate: Math.round(parsedHourlyRate * 100) / 100,
+        overtimeCalcMode,
+      });
+      setRuleEdits({});
+      setDraft(saved);
+      await reloadHistorySummary({
+        hourlyRate: saved.overtimeHourlyRate ?? 400,
+        workStartTime: saved.workStartTime ?? "09:00",
+        workEndTime: saved.workEndTime ?? "17:30",
+        calcMode: saved.overtimeCalcMode ?? "after_end_net",
+      });
+      toast.success(
+        `已保存加班核算规则（${saved.workStartTime ?? "09:00"}~${saved.workEndTime ?? "17:30"}，¥${saved.overtimeHourlyRate ?? 400}/时）`,
+      );
+    } catch (err) {
+      toast.error(`保存加班规则失败: ${err}`);
+    } finally {
+      setSavingOvertimeRule(false);
+    }
+  };
+
+  const handleBatchSyncHistory = async () => {
+    const start = Math.min(syncStartYear, syncEndYear);
+    const end = Math.max(syncStartYear, syncEndYear);
+    const jobNum = jobNumCheck.value || config?.jobNumber || 0;
+    if (!jobNum || jobNum > 2147483647) {
+      setShowSettings(true);
+      toast.warning("请先填写有效的数字员工工号 (jobNumber)");
+      return;
+    }
+    if (!(draft.xToken || config?.xToken || "").trim()) {
+      setShowSettings(true);
+      toast.warning("请先扫码登录获取或手动粘贴考勤 X-token");
+      return;
+    }
+    setSyncingHistory(true);
+    try {
+      const res = await api.syncAttendanceHistoryYears(start, end, jobNum);
+      setHistorySummary(res.summary);
+      if (hasUnsavedRuleEdits) {
+        await reloadHistorySummary();
+      }
+      const syncedCount = res.syncedYears.length;
+      const skippedCount = res.skippedEmptyYears.length;
+      if (res.failedYears.length > 0) {
+        toast.warning(
+          `归档完成：成功 ${syncedCount} 年，跳过空年份 ${skippedCount} 年，失败 ${res.failedYears.length} 年`,
+        );
+      } else {
+        toast.success(
+          `已归档 ${syncedCount} 个年份至固定目录（跳过 ${skippedCount} 个无记录年份），累计加班 ${res.summary.cumulativeOvertimeHours.toFixed(2)} 小时`,
+        );
+      }
+    } catch (err) {
+      toast.error(`批量同步历史考勤失败: ${err}`);
+    } finally {
+      setSyncingHistory(false);
+    }
+  };
+
+  const handleOpenArchiveDir = async () => {
+    try {
+      await api.openAttendanceHistoryDir();
+    } catch (err) {
+      toast.error(`打开存档文件夹失败: ${err}`);
+    }
+  };
+
+  const handleExportOvertimeCsv = async () => {
+    setExportingCsv(true);
+    try {
+      const path = await api.exportAttendanceOvertimeCsv({
+        jobNumber: config?.jobNumber || null,
+        hourlyRate: effectiveHourlyRate,
+        workStartTime,
+        workEndTime,
+        calcMode: overtimeCalcMode,
+      });
+      toast.success(`已导出历史加班费汇总 CSV：${path}`);
+    } catch (err) {
+      toast.error(`导出 CSV 失败: ${err}`);
+    } finally {
+      setExportingCsv(false);
+    }
+  };
+
+  const handleDeleteArchiveYear = async (year: number) => {
+    const ok = await confirmDialog({
+      title: `删除 ${year} 年考勤存档`,
+      description: `确定删除固定目录下 ${year} 年的本地考勤存档 JSON 文件吗？（后续可随时重新拉取）`,
+      confirmText: "删除存档",
+      tone: "danger",
+    });
+    if (!ok) return;
+    try {
+      const next = await api.deleteAttendanceArchiveYear(year, config?.jobNumber || null);
+      setHistorySummary(next);
+      toast.success(`已删除 ${year} 年本地考勤存档`);
+    } catch (err) {
+      toast.error(`删除存档失败: ${err}`);
+    }
+  };
 
   const editDraft = (updater: (prev: AttendanceConfig) => AttendanceConfig) => {
     setDraftDirty(true);
@@ -560,16 +875,13 @@ export function WorkAttendancePage() {
             value={selectedYear}
             onChange={(e) => {
               const y = Number(e.target.value);
-              setSelectedYear(y);
-              if (config?.jobNumber && config?.xToken) {
-                void handleRefresh(y);
-              }
+              void handleSelectYear(y);
             }}
             className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-400 focus:outline-none"
           >
-            {[currentYear - 1, currentYear, currentYear + 1].map((y) => (
+            {selectableYears.map((y) => (
               <option key={y} value={y}>
-                {y} 年
+                {y} 年{archivedYearSet.has(y) ? " (已存档)" : ""}
               </option>
             ))}
           </select>
@@ -1014,6 +1326,370 @@ export function WorkAttendancePage() {
         </div>
       </div>
 
+      {/* Historical Attendance Archive & Overtime Pay Summary Panel */}
+      <div className="rounded-2xl border border-amber-200/80 bg-white p-4 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500 text-white shadow-xs">
+                <Coins className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  历史考勤固定存档 · 年度加班时长与加班费汇总
+                </h2>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                  <Archive className="h-3 w-3 text-amber-600" />
+                  <span>存档目录：</span>
+                  <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                    {historySummary?.archiveDir || "数据目录\\工作\\考勤记录"}
+                  </code>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs">
+              <History className="h-3.5 w-3.5 text-slate-500" />
+              <select
+                value={syncStartYear}
+                onChange={(e) => setSyncStartYear(Number(e.target.value))}
+                className="bg-transparent font-medium text-slate-700 focus:outline-none"
+              >
+                {Array.from({ length: 12 }, (_, idx) => currentYear - idx).map((y) => (
+                  <option key={y} value={y}>
+                    {y}年
+                  </option>
+                ))}
+              </select>
+              <span className="text-slate-400">至</span>
+              <select
+                value={syncEndYear}
+                onChange={(e) => setSyncEndYear(Number(e.target.value))}
+                className="bg-transparent font-medium text-slate-700 focus:outline-none"
+              >
+                {Array.from({ length: 12 }, (_, idx) => currentYear - idx).map((y) => (
+                  <option key={y} value={y}>
+                    {y}年
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              disabled={syncingHistory || loading}
+              onClick={() => void handleBatchSyncHistory()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingHistory ? "animate-spin" : ""}`} />
+              <span>{syncingHistory ? "正在批量归档…" : "批量拉取历史年份"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleOpenArchiveDir()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-amber-600" />
+              <span>打开存档文件夹</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={exportingCsv || !(historySummary?.years.length)}
+              onClick={() => void handleExportOvertimeCsv()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5 text-emerald-600" />
+              <span>{exportingCsv ? "导出中…" : "导出 CSV"}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Standard Work Hours & Hourly Rate Controls */}
+        <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 md:grid-cols-12 md:items-end">
+          <label className="block text-xs md:col-span-2">
+            <span className="mb-1 block font-medium text-slate-600">标准上班时间</span>
+            <input
+              type="time"
+              value={workStartTime}
+              onChange={(e) =>
+                setRuleEdits((prev) => ({ ...prev, workStart: e.target.value || "09:00" }))
+              }
+              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-amber-400 focus:outline-none"
+            />
+          </label>
+
+          <label className="block text-xs md:col-span-2">
+            <span className="mb-1 block font-medium text-slate-600">标准下班时间</span>
+            <input
+              type="time"
+              value={workEndTime}
+              onChange={(e) =>
+                setRuleEdits((prev) => ({ ...prev, workEnd: e.target.value || "17:30" }))
+              }
+              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-amber-400 focus:outline-none"
+            />
+          </label>
+
+          <label className="block text-xs md:col-span-3">
+            <span className="mb-1 block font-medium text-slate-600">
+              每小时加班费（元/小时，默认 400）
+            </span>
+            <div className="relative">
+              <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 font-mono text-xs font-semibold text-amber-700">
+                ¥
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={1000000}
+                step={10}
+                value={hourlyRateInput}
+                onChange={(e) =>
+                  setRuleEdits((prev) => ({ ...prev, hourlyRate: e.target.value }))
+                }
+                placeholder="400"
+                className="w-full rounded-lg border border-amber-300 bg-white py-1.5 pr-12 pl-6 font-mono text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none"
+              />
+              <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-[11px] text-slate-400">
+                元/时
+              </span>
+            </div>
+          </label>
+
+          <label className="block text-xs md:col-span-3">
+            <span className="mb-1 block font-medium text-slate-600">加班计算口径</span>
+            <select
+              value={overtimeCalcMode}
+              onChange={(e) =>
+                setRuleEdits((prev) => ({ ...prev, calcMode: e.target.value }))
+              }
+              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-amber-400 focus:outline-none"
+            >
+              <option value="after_end_net">
+                17:30 后净加班（晚于 09:00 抵扣迟到，周末全计）
+              </option>
+              <option value="after_end_raw">
+                仅按 17:30 后计加班（不扣迟到，周末全计）
+              </option>
+              <option value="span_excess">
+                按日总跨度超出 8.5h 计算（含 09:00 前早到）
+              </option>
+            </select>
+          </label>
+
+          <div className="flex items-center justify-end gap-1.5 md:col-span-2">
+            <button
+              type="button"
+              disabled={savingOvertimeRule || !hasUnsavedRuleEdits}
+              onClick={() => void handleSaveOvertimeRule()}
+              className="inline-flex w-full items-center justify-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-45"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>{savingOvertimeRule ? "保存中…" : "保存规则"}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Cumulative Grand Total Cards */}
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50 to-orange-50/70 p-3.5">
+            <div className="text-[11px] font-medium text-amber-800">
+              累计应得加班费汇总（{historySummary?.years.length ?? 0} 个存档年份）
+            </div>
+            <div className="lw-nums mt-1 text-2xl font-extrabold text-amber-700">
+              ¥ {formatRmb(historySummary?.cumulativeOvertimePay ?? 0)}
+            </div>
+            <div className="mt-1 text-[11px] text-amber-700/80">
+              按 ¥{formatRmb(effectiveHourlyRate)}/小时 核算 · 标准班次 {workStartTime} ~ {workEndTime}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-blue-200/80 bg-blue-50/50 p-3.5">
+            <div className="text-[11px] font-medium text-blue-800">
+              历史累计加班总时长
+            </div>
+            <div className="lw-nums mt-1 text-2xl font-extrabold text-blue-700">
+              {(historySummary?.cumulativeOvertimeHours ?? 0).toFixed(2)}{" "}
+              <span className="text-sm font-semibold">小时</span>
+            </div>
+            <div className="mt-1 text-[11px] text-blue-700/80">
+              工作日 {(historySummary?.cumulativeWorkdayHours ?? 0).toFixed(2)}h · 周末/节假日{" "}
+              {(historySummary?.cumulativeWeekendHours ?? 0).toFixed(2)}h
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+            <div className="text-[11px] font-medium text-slate-600">
+              历史加班总天数 / 归档状态
+            </div>
+            <div className="lw-nums mt-1 text-2xl font-extrabold text-slate-800">
+              {historySummary?.cumulativeOvertimeDays ?? 0}{" "}
+              <span className="text-sm font-semibold text-slate-500">天</span>
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500">
+              {historyLoading
+                ? "正在重算历史归档数据…"
+                : historySummary?.years.length
+                  ? `已存档年份：${historySummary.years.map((y) => y.year).join("、")}`
+                  : "暂无历史年份存档，点击「批量拉取历史年份」或刷新考勤自动存档"}
+            </div>
+          </div>
+        </div>
+
+        {/* Yearly Breakdown Table */}
+        {historySummary && historySummary.years.length > 0 && (
+          <div className="overflow-x-auto rounded-xl border border-slate-200/80">
+            <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                  <th className="px-3 py-2">年份</th>
+                  <th className="px-3 py-2 text-right">打卡天数</th>
+                  <th className="px-3 py-2 text-right">工作日加班</th>
+                  <th className="px-3 py-2 text-right">周末/节假日加班</th>
+                  <th className="px-3 py-2 text-right">全年总加班时长</th>
+                  <th className="px-3 py-2 text-right">应得加班费 (¥)</th>
+                  <th className="px-3 py-2 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {historySummary.years.map((row) => {
+                  const isExpanded = Boolean(expandedYears[row.year]);
+                  const isViewing = snapshot?.year === row.year;
+                  return (
+                    <tr key={row.year} className="group hover:bg-amber-50/30">
+                      <td className="px-3 py-2.5 align-top">
+                        <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                          <span>{row.year} 年</span>
+                          {isViewing && (
+                            <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
+                              当前日历
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                          {row.fileName}
+                        </div>
+                        {isExpanded && (
+                          <div className="mt-2 grid grid-cols-3 gap-1.5 sm:grid-cols-4 md:grid-cols-6">
+                            {row.monthly.map((m) => (
+                              <div
+                                key={m.month}
+                                className={`rounded-lg border px-2 py-1 text-[10px] ${
+                                  m.totalOvertimeHours > 0
+                                    ? "border-amber-200 bg-amber-50/70 text-amber-900"
+                                    : "border-slate-100 bg-slate-50/50 text-slate-400"
+                                }`}
+                              >
+                                <div className="font-semibold">{m.month}月</div>
+                                <div className="lw-nums font-mono">
+                                  {m.totalOvertimeHours.toFixed(1)}h
+                                </div>
+                                <div className="lw-nums text-[9px] opacity-80">
+                                  ¥{formatRmb(m.overtimePay)}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="lw-nums px-3 py-2.5 text-right align-top text-slate-600">
+                        {row.clockedDays} 天
+                      </td>
+                      <td className="lw-nums px-3 py-2.5 text-right align-top text-slate-700">
+                        <div>{row.workdayOvertimeHours.toFixed(2)} 小时</div>
+                        <div className="text-[10px] text-slate-400">
+                          {row.workdayOvertimeDays} 天
+                        </div>
+                      </td>
+                      <td className="lw-nums px-3 py-2.5 text-right align-top text-sky-700">
+                        <div>{row.weekendOvertimeHours.toFixed(2)} 小时</div>
+                        <div className="text-[10px] text-slate-400">
+                          {row.weekendOvertimeDays} 天
+                        </div>
+                      </td>
+                      <td className="lw-nums px-3 py-2.5 text-right align-top font-semibold text-blue-700">
+                        <div>{row.totalOvertimeHours.toFixed(2)} 小时</div>
+                        <div className="text-[10px] font-normal text-slate-400">
+                          共 {row.overtimeDays} 个加班日
+                        </div>
+                      </td>
+                      <td className="lw-nums px-3 py-2.5 text-right align-top font-bold text-amber-700">
+                        ¥ {formatRmb(row.overtimePay)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right align-top">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleSelectYear(row.year)}
+                            className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                          >
+                            查看日历
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedYears((prev) => ({
+                                ...prev,
+                                [row.year]: !prev[row.year],
+                              }))
+                            }
+                            className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+                          >
+                            {isExpanded ? (
+                              <ChevronUp className="h-3 w-3" />
+                            ) : (
+                              <ChevronDown className="h-3 w-3" />
+                            )}
+                            <span>月度</span>
+                          </button>
+                          <button
+                            type="button"
+                            title={`删除 ${row.year} 年本地存档`}
+                            onClick={() => void handleDeleteArchiveYear(row.year)}
+                            className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-amber-200 bg-amber-50/70 font-bold text-slate-900">
+                  <td className="px-3 py-2.5">
+                    累计汇总（{historySummary.years.length} 年）
+                  </td>
+                  <td className="lw-nums px-3 py-2.5 text-right text-slate-600">
+                    {historySummary.years.reduce((acc, y) => acc + y.clockedDays, 0)} 天
+                  </td>
+                  <td className="lw-nums px-3 py-2.5 text-right text-slate-800">
+                    {historySummary.cumulativeWorkdayHours.toFixed(2)} 小时
+                  </td>
+                  <td className="lw-nums px-3 py-2.5 text-right text-sky-700">
+                    {historySummary.cumulativeWeekendHours.toFixed(2)} 小时
+                  </td>
+                  <td className="lw-nums px-3 py-2.5 text-right text-blue-700">
+                    {historySummary.cumulativeOvertimeHours.toFixed(2)} 小时
+                  </td>
+                  <td className="lw-nums px-3 py-2.5 text-right text-base text-amber-700">
+                    ¥ {formatRmb(historySummary.cumulativeOvertimePay)}
+                  </td>
+                  <td className="px-3 py-2.5 text-right text-[11px] font-normal text-amber-700">
+                    共 {historySummary.cumulativeOvertimeDays} 天
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* Main Content: Calendar Grid + Right Inspector/Push Panel */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {/* Left 2 cols: Calendar View */}
@@ -1091,6 +1767,12 @@ export function WorkAttendancePage() {
                         const isSelected = day.date === selectedDate;
                         const dayNum = Number(day.date.slice(-2));
                         const isToday = day.date === snapshot.today;
+                        const dayOtHours = calcDayOvertimeHours(
+                          day,
+                          workStartTime,
+                          workEndTime,
+                          overtimeCalcMode,
+                        );
                         return (
                           <button
                             key={day.date}
@@ -1113,11 +1795,21 @@ export function WorkAttendancePage() {
                                   </span>
                                 )}
                               </span>
-                              <span
-                                className={`rounded border px-1 py-0.2 text-[9px] font-medium ${meta.badgeCls}`}
-                              >
-                                {day.leaveType ? day.leaveType : meta.label}
-                              </span>
+                              <div className="flex items-center gap-0.5">
+                                {dayOtHours > 0 && (
+                                  <span
+                                    title={`当日加班 ${dayOtHours.toFixed(2)} 小时（约 ¥${formatRmb(dayOtHours * effectiveHourlyRate)}）`}
+                                    className="lw-nums rounded bg-amber-100 px-1 py-0.2 font-mono text-[9px] font-semibold text-amber-800"
+                                  >
+                                    +{dayOtHours.toFixed(1)}h
+                                  </span>
+                                )}
+                                <span
+                                  className={`rounded border px-1 py-0.2 text-[9px] font-medium ${meta.badgeCls}`}
+                                >
+                                  {day.leaveType ? day.leaveType : meta.label}
+                                </span>
+                              </div>
                             </div>
 
                             <div className="space-y-0.5 overflow-hidden">
@@ -1198,6 +1890,23 @@ export function WorkAttendancePage() {
                       <span className="font-medium text-violet-700">{selectedDay.leaveType}</span>
                     </div>
                   )}
+                  {(() => {
+                    const otH = calcDayOvertimeHours(
+                      selectedDay,
+                      workStartTime,
+                      workEndTime,
+                      overtimeCalcMode,
+                    );
+                    if (otH <= 0) return null;
+                    return (
+                      <div className="flex items-center justify-between border-t border-slate-200/70 pt-1.5 text-amber-700">
+                        <span className="font-medium">当日加班 / 折算加班费：</span>
+                        <span className="lw-nums font-mono font-semibold">
+                          {otH.toFixed(2)} 小时 · ¥{formatRmb(otH * effectiveHourlyRate)}
+                        </span>
+                      </div>
+                    );
+                  })()}
                   {selectedDay.anomalyReason && (
                     <div className="mt-1 rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
                       异常提示：{selectedDay.anomalyReason}

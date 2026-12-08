@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_opener::OpenerExt;
 
 use crate::login::LoginWindowResult;
 use crate::settings::{data_root_dir, load_settings_sync};
@@ -203,6 +204,14 @@ pub struct AttendanceConfig {
     pub auto_remind_enabled: bool,
     #[serde(default = "default_evening_remind")]
     pub evening_remind_time: String,
+    #[serde(default = "default_work_start_time")]
+    pub work_start_time: String,
+    #[serde(default = "default_work_end_time")]
+    pub work_end_time: String,
+    #[serde(default = "default_overtime_hourly_rate")]
+    pub overtime_hourly_rate: f64,
+    #[serde(default = "default_overtime_calc_mode")]
+    pub overtime_calc_mode: String,
     #[serde(default)]
     pub soap: AttendanceSoapConfig,
     #[serde(default)]
@@ -233,6 +242,26 @@ fn default_evening_remind() -> String {
     "18:30".to_string()
 }
 
+fn default_work_start_time() -> String {
+    "09:00".to_string()
+}
+
+fn default_work_end_time() -> String {
+    "17:30".to_string()
+}
+
+fn default_overtime_hourly_rate() -> f64 {
+    400.0
+}
+
+fn default_overtime_calc_mode() -> String {
+    "after_end_net".to_string()
+}
+
+fn default_archive_version() -> u32 {
+    1
+}
+
 impl Default for AttendanceConfig {
     fn default() -> Self {
         Self {
@@ -247,10 +276,83 @@ impl Default for AttendanceConfig {
             last_heartbeat_at: String::new(),
             auto_remind_enabled: true,
             evening_remind_time: default_evening_remind(),
+            work_start_time: default_work_start_time(),
+            work_end_time: default_work_end_time(),
+            overtime_hourly_rate: default_overtime_hourly_rate(),
+            overtime_calc_mode: default_overtime_calc_mode(),
             soap: AttendanceSoapConfig::default(),
             cached_snapshot: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendanceYearArchive {
+    #[serde(default = "default_archive_version")]
+    pub version: u32,
+    pub year: i32,
+    pub job_number: i64,
+    pub saved_at: String,
+    pub snapshot: AttendanceYearSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendanceMonthOvertimeSummary {
+    pub month: u32,
+    pub workday_overtime_hours: f64,
+    pub weekend_overtime_hours: f64,
+    pub total_overtime_hours: f64,
+    pub overtime_days: usize,
+    pub overtime_pay: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendanceYearOvertimeSummary {
+    pub year: i32,
+    pub job_number: i64,
+    pub saved_at: String,
+    pub file_name: String,
+    pub file_path: String,
+    pub clocked_days: usize,
+    pub workday_overtime_days: usize,
+    pub weekend_overtime_days: usize,
+    pub overtime_days: usize,
+    pub workday_overtime_hours: f64,
+    pub weekend_overtime_hours: f64,
+    pub total_overtime_hours: f64,
+    pub overtime_pay: f64,
+    pub miss_days: usize,
+    pub leave_days: usize,
+    pub monthly: Vec<AttendanceMonthOvertimeSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendanceHistorySummary {
+    pub archive_dir: String,
+    pub job_number: i64,
+    pub work_start_time: String,
+    pub work_end_time: String,
+    pub overtime_hourly_rate: f64,
+    pub overtime_calc_mode: String,
+    pub years: Vec<AttendanceYearOvertimeSummary>,
+    pub cumulative_overtime_days: usize,
+    pub cumulative_workday_hours: f64,
+    pub cumulative_weekend_hours: f64,
+    pub cumulative_overtime_hours: f64,
+    pub cumulative_overtime_pay: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendanceHistorySyncResult {
+    pub synced_years: Vec<i32>,
+    pub skipped_empty_years: Vec<i32>,
+    pub failed_years: Vec<String>,
+    pub summary: AttendanceHistorySummary,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -292,6 +394,22 @@ fn attendance_path(root: &Path) -> PathBuf {
     meta_dir(root).join("attendance.json")
 }
 
+pub fn attendance_history_dir(root: &Path) -> PathBuf {
+    root.join("工作").join("考勤记录")
+}
+
+fn attendance_archive_file_path(root: &Path, year: i32, job_number: i64) -> PathBuf {
+    attendance_history_dir(root).join(format!("{year}_工号{job_number}.json"))
+}
+
+fn normalize_overtime_calc_mode(raw: &str) -> String {
+    match raw.trim() {
+        "after_end_raw" => "after_end_raw".to_string(),
+        "span_excess" => "span_excess".to_string(),
+        _ => "after_end_net".to_string(),
+    }
+}
+
 fn normalize_attendance_config(cfg: &mut AttendanceConfig) {
     if cfg.job_number != 0 && !is_valid_job_number(cfg.job_number) {
         cfg.job_number = 0;
@@ -312,6 +430,18 @@ fn normalize_attendance_config(cfg: &mut AttendanceConfig) {
     if !is_valid_hhmm(&cfg.evening_remind_time) {
         cfg.evening_remind_time = default_evening_remind();
     }
+    if !is_valid_hhmm(&cfg.work_start_time) {
+        cfg.work_start_time = default_work_start_time();
+    }
+    if !is_valid_hhmm(&cfg.work_end_time) {
+        cfg.work_end_time = default_work_end_time();
+    }
+    if !cfg.overtime_hourly_rate.is_finite() || cfg.overtime_hourly_rate < 0.0 {
+        cfg.overtime_hourly_rate = default_overtime_hourly_rate();
+    } else {
+        cfg.overtime_hourly_rate = (cfg.overtime_hourly_rate.clamp(0.0, 1_000_000.0) * 100.0).round() / 100.0;
+    }
+    cfg.overtime_calc_mode = normalize_overtime_calc_mode(&cfg.overtime_calc_mode);
     if cfg.x_token.is_empty() {
         cfg.token_status = "unconfigured".to_string();
     } else if cfg.token_status.trim().is_empty() || cfg.token_status == "unconfigured" {
@@ -1001,6 +1131,14 @@ async fn query_and_save_attendance(
                 cfg.cached_snapshot = Some(snap.clone());
             }
             save_attendance_config_to_root(&root, &cfg)?;
+            if snapshot_has_activity(&snap) || target_year == cur_year {
+                if let Err(arch_err) = save_attendance_year_archive_to_root(&root, &snap) {
+                    emit_app_log(
+                        app,
+                        format!("⚠️ [考勤归档] 保存 {} 年历史考勤文件失败: {arch_err}", target_year),
+                    );
+                }
+            }
             if let Ok(mut rt) = ATTENDANCE_RUNTIME.lock() {
                 rt.session_verified = true;
                 rt.last_ping_at = Some(Instant::now());
@@ -1761,6 +1899,680 @@ pub async fn send_attendance_reminder(
     Ok(res)
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 历史考勤固定目录归档 & 加班时长 / 加班费汇总计算
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn snapshot_has_activity(snap: &AttendanceYearSnapshot) -> bool {
+    snap.days.iter().any(|d| !d.clock.trim().is_empty()) || !snap.leaves.is_empty()
+}
+
+fn round2(v: f64) -> f64 {
+    if !v.is_finite() {
+        0.0
+    } else {
+        (v * 100.0).round() / 100.0
+    }
+}
+
+fn parse_hms_to_secs(raw: &str) -> Option<u32> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = t.split(':').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return None;
+    }
+    let hh = parts[0].parse::<u32>().ok()?;
+    let mm = parts[1].parse::<u32>().ok()?;
+    let ss = if parts.len() == 3 {
+        parts[2].parse::<u32>().ok()?
+    } else {
+        0
+    };
+    if hh > 23 || mm > 59 || ss > 59 {
+        return None;
+    }
+    Some(hh * 3600 + mm * 60 + ss)
+}
+
+/// Computes overtime duration in seconds for a single attendance day record.
+/// - Workdays (`is_workday == true`, no leave):
+///   - `after_end_net` (default): `max(0, (clock_out - work_end) - max(0, clock_in - work_start))`
+///   - `after_end_raw`: `max(0, clock_out - work_end)`
+///   - `span_excess`: `max(0, (clock_out - clock_in) - (work_end - work_start))`
+/// - Non-workdays (weekends & statutory holidays, `is_workday == false`):
+///   - Entire clocked duration `max(0, clock_out - clock_in)` counts as overtime.
+pub fn calc_day_overtime_secs(
+    day: &AttendanceDayRecord,
+    work_start_secs: u32,
+    work_end_secs: u32,
+    mode: &str,
+) -> u32 {
+    if day.leave_type.is_some()
+        || matches!(day.status.as_str(), "future" | "rest" | "untracked")
+    {
+        return 0;
+    }
+    let in_opt = parse_hms_to_secs(&day.clock_in);
+    let out_opt = parse_hms_to_secs(&day.clock_out);
+
+    if !day.is_workday {
+        let (Some(in_s), Some(mut out_s)) = (in_opt, out_opt) else {
+            return 0;
+        };
+        if out_s < in_s && out_s < 6 * 3600 {
+            out_s += 24 * 3600;
+        }
+        return out_s.saturating_sub(in_s);
+    }
+
+    let Some(mut out_s) = out_opt else {
+        return 0;
+    };
+    if let Some(in_s) = in_opt {
+        if out_s < in_s && out_s < 6 * 3600 {
+            out_s += 24 * 3600;
+        }
+    }
+
+    let std_span = work_end_secs.saturating_sub(work_start_secs);
+    match mode.trim() {
+        "after_end_raw" => {
+            if let Some(in_s) = in_opt {
+                if in_s > work_end_secs {
+                    return out_s.saturating_sub(in_s);
+                }
+            }
+            out_s.saturating_sub(work_end_secs)
+        }
+        "span_excess" => {
+            if let Some(in_s) = in_opt {
+                out_s.saturating_sub(in_s).saturating_sub(std_span)
+            } else {
+                out_s.saturating_sub(work_end_secs)
+            }
+        }
+        _ => {
+            if let Some(in_s) = in_opt {
+                if in_s > work_end_secs {
+                    return out_s.saturating_sub(in_s);
+                }
+                let after_end = out_s.saturating_sub(work_end_secs);
+                let late = in_s.saturating_sub(work_start_secs);
+                after_end.saturating_sub(late)
+            } else {
+                out_s.saturating_sub(work_end_secs)
+            }
+        }
+    }
+}
+
+pub fn save_attendance_year_archive_to_root(
+    root: &Path,
+    snap: &AttendanceYearSnapshot,
+) -> Result<PathBuf, String> {
+    let dir = attendance_history_dir(root);
+    fs::create_dir_all(&dir).map_err(|e| format!("创建考勤历史存档目录失败: {e}"))?;
+    let path = attendance_archive_file_path(root, snap.year, snap.job_number);
+    let archive = AttendanceYearArchive {
+        version: default_archive_version(),
+        year: snap.year,
+        job_number: snap.job_number,
+        saved_at: now_iso(),
+        snapshot: snap.clone(),
+    };
+    atomic_write_json(&path, &archive)?;
+    Ok(path)
+}
+
+fn parse_archive_file(path: &Path) -> Option<AttendanceYearArchive> {
+    let raw = fs::read_to_string(path).ok()?;
+    if let Ok(arch) = serde_json::from_str::<AttendanceYearArchive>(&raw) {
+        if arch.year >= 1900 && arch.year <= 2100 {
+            return Some(arch);
+        }
+    }
+    if let Ok(snap) = serde_json::from_str::<AttendanceYearSnapshot>(&raw) {
+        if snap.year >= 1900 && snap.year <= 2100 {
+            let saved_at = snap.fetched_at.clone();
+            let year = snap.year;
+            let job_number = snap.job_number;
+            return Some(AttendanceYearArchive {
+                version: 1,
+                year,
+                job_number,
+                saved_at,
+                snapshot: snap,
+            });
+        }
+    }
+    None
+}
+
+fn load_all_archives_from_root(
+    root: &Path,
+    filter_job_number: i64,
+) -> Vec<(PathBuf, AttendanceYearArchive)> {
+    let dir = attendance_history_dir(root);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut by_year: BTreeMap<i32, (PathBuf, AttendanceYearArchive)> = BTreeMap::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let is_json = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("json"))
+            .unwrap_or(false);
+        if !is_json {
+            continue;
+        }
+        let Some(arch) = parse_archive_file(&p) else {
+            continue;
+        };
+        if filter_job_number > 0 && arch.job_number > 0 && arch.job_number != filter_job_number {
+            continue;
+        }
+        let replace = match by_year.get(&arch.year) {
+            None => true,
+            Some((_, prev)) => {
+                let cur_exact = filter_job_number > 0 && arch.job_number == filter_job_number;
+                let prev_exact = filter_job_number > 0 && prev.job_number == filter_job_number;
+                if cur_exact != prev_exact {
+                    cur_exact
+                } else {
+                    arch.saved_at >= prev.saved_at
+                }
+            }
+        };
+        if replace {
+            by_year.insert(arch.year, (p, arch));
+        }
+    }
+    by_year.into_values().rev().collect()
+}
+
+pub fn summarize_year_archive(
+    path: &Path,
+    arch: &AttendanceYearArchive,
+    work_start_secs: u32,
+    work_end_secs: u32,
+    hourly_rate: f64,
+    mode: &str,
+) -> AttendanceYearOvertimeSummary {
+    let mut clocked_days = 0usize;
+    let mut workday_ot_days = 0usize;
+    let mut weekend_ot_days = 0usize;
+    let mut workday_ot_secs = 0u64;
+    let mut weekend_ot_secs = 0u64;
+    let mut miss_days = 0usize;
+    let mut leave_days = 0usize;
+
+    // 1..=12: (workday_secs, weekend_secs, ot_days)
+    let mut month_acc: [(u64, u64, usize); 12] = [(0, 0, 0); 12];
+
+    for day in &arch.snapshot.days {
+        if !day.clock.trim().is_empty() {
+            clocked_days += 1;
+        }
+        if day.status == "missing" {
+            miss_days += 1;
+        }
+        if day.status == "leave" {
+            leave_days += 1;
+        }
+        let ot_secs = calc_day_overtime_secs(day, work_start_secs, work_end_secs, mode) as u64;
+        if ot_secs > 0 {
+            let m_idx = day.month.saturating_sub(1).min(11) as usize;
+            month_acc[m_idx].2 += 1;
+            if day.is_workday {
+                workday_ot_days += 1;
+                workday_ot_secs += ot_secs;
+                month_acc[m_idx].0 += ot_secs;
+            } else {
+                weekend_ot_days += 1;
+                weekend_ot_secs += ot_secs;
+                month_acc[m_idx].1 += ot_secs;
+            }
+        }
+    }
+
+    let total_secs = workday_ot_secs + weekend_ot_secs;
+    let workday_hours = round2(workday_ot_secs as f64 / 3600.0);
+    let weekend_hours = round2(weekend_ot_secs as f64 / 3600.0);
+    let total_hours = round2(total_secs as f64 / 3600.0);
+    let overtime_pay = round2((total_secs as f64 / 3600.0) * hourly_rate);
+
+    let monthly = (1..=12u32)
+        .map(|m| {
+            let (wd_s, we_s, d_cnt) = month_acc[(m - 1) as usize];
+            let tot_s = wd_s + we_s;
+            AttendanceMonthOvertimeSummary {
+                month: m,
+                workday_overtime_hours: round2(wd_s as f64 / 3600.0),
+                weekend_overtime_hours: round2(we_s as f64 / 3600.0),
+                total_overtime_hours: round2(tot_s as f64 / 3600.0),
+                overtime_days: d_cnt,
+                overtime_pay: round2((tot_s as f64 / 3600.0) * hourly_rate),
+            }
+        })
+        .collect();
+
+    let file_name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    AttendanceYearOvertimeSummary {
+        year: arch.year,
+        job_number: arch.job_number,
+        saved_at: arch.saved_at.clone(),
+        file_name,
+        file_path: path.to_string_lossy().to_string(),
+        clocked_days,
+        workday_overtime_days: workday_ot_days,
+        weekend_overtime_days: weekend_ot_days,
+        overtime_days: workday_ot_days + weekend_ot_days,
+        workday_overtime_hours: workday_hours,
+        weekend_overtime_hours: weekend_hours,
+        total_overtime_hours: total_hours,
+        overtime_pay,
+        miss_days,
+        leave_days,
+        monthly,
+    }
+}
+
+pub fn summarize_attendance_history_from_root(
+    root: &Path,
+    cfg: &AttendanceConfig,
+    job_override: Option<i64>,
+    hourly_rate_override: Option<f64>,
+    work_start_override: Option<&str>,
+    work_end_override: Option<&str>,
+    calc_mode_override: Option<&str>,
+) -> Result<AttendanceHistorySummary, String> {
+    let dir = attendance_history_dir(root);
+    let job_number = job_override
+        .filter(|j| is_valid_job_number(*j))
+        .unwrap_or(cfg.job_number);
+
+    // Auto-seed archive from existing cached_snapshot so current year appears immediately
+    if let Some(ref snap) = cfg.cached_snapshot {
+        if snapshot_has_activity(snap) && (job_number == 0 || snap.job_number == job_number) {
+            let expected = attendance_archive_file_path(root, snap.year, snap.job_number);
+            if !expected.exists() {
+                let _ = save_attendance_year_archive_to_root(root, snap);
+            }
+        }
+    }
+
+    let work_start_str = work_start_override
+        .filter(|s| is_valid_hhmm(s))
+        .unwrap_or(cfg.work_start_time.as_str())
+        .to_string();
+    let work_end_str = work_end_override
+        .filter(|s| is_valid_hhmm(s))
+        .unwrap_or(cfg.work_end_time.as_str())
+        .to_string();
+    let work_start_secs = parse_hms_to_secs(&work_start_str).unwrap_or(9 * 3600);
+    let work_end_secs = parse_hms_to_secs(&work_end_str).unwrap_or(17 * 3600 + 30 * 60);
+
+    let hourly_rate = hourly_rate_override
+        .filter(|r| r.is_finite() && *r >= 0.0)
+        .map(|r| round2(r.clamp(0.0, 1_000_000.0)))
+        .unwrap_or(cfg.overtime_hourly_rate);
+    let calc_mode = calc_mode_override
+        .map(normalize_overtime_calc_mode)
+        .unwrap_or_else(|| normalize_overtime_calc_mode(&cfg.overtime_calc_mode));
+
+    let archives = load_all_archives_from_root(root, job_number);
+    let years: Vec<AttendanceYearOvertimeSummary> = archives
+        .iter()
+        .map(|(p, arch)| {
+            summarize_year_archive(
+                p,
+                arch,
+                work_start_secs,
+                work_end_secs,
+                hourly_rate,
+                &calc_mode,
+            )
+        })
+        .collect();
+
+    let cumulative_overtime_days: usize = years.iter().map(|y| y.overtime_days).sum();
+    let cumulative_workday_hours = round2(years.iter().map(|y| y.workday_overtime_hours).sum());
+    let cumulative_weekend_hours = round2(years.iter().map(|y| y.weekend_overtime_hours).sum());
+    let cumulative_overtime_hours = round2(years.iter().map(|y| y.total_overtime_hours).sum());
+    let cumulative_overtime_pay = round2(years.iter().map(|y| y.overtime_pay).sum());
+
+    Ok(AttendanceHistorySummary {
+        archive_dir: dir.to_string_lossy().to_string(),
+        job_number,
+        work_start_time: work_start_str,
+        work_end_time: work_end_str,
+        overtime_hourly_rate: hourly_rate,
+        overtime_calc_mode: calc_mode,
+        years,
+        cumulative_overtime_days,
+        cumulative_workday_hours,
+        cumulative_weekend_hours,
+        cumulative_overtime_hours,
+        cumulative_overtime_pay,
+    })
+}
+
+fn csv_cell_safe(raw: &str) -> String {
+    let trimmed = raw.trim_start();
+    let neutralized = if trimmed.starts_with('=')
+        || trimmed.starts_with('+')
+        || trimmed.starts_with('-')
+        || trimmed.starts_with('@')
+        || raw.starts_with('\t')
+        || raw.starts_with('\r')
+    {
+        format!("'{raw}")
+    } else {
+        raw.to_string()
+    };
+    if neutralized.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", neutralized.replace('"', "\"\""))
+    } else {
+        neutralized
+    }
+}
+
+pub fn export_attendance_overtime_csv_to_root(
+    root: &Path,
+    cfg: &AttendanceConfig,
+    job_override: Option<i64>,
+    hourly_rate_override: Option<f64>,
+    work_start_override: Option<&str>,
+    work_end_override: Option<&str>,
+    calc_mode_override: Option<&str>,
+) -> Result<PathBuf, String> {
+    let summary = summarize_attendance_history_from_root(
+        root,
+        cfg,
+        job_override,
+        hourly_rate_override,
+        work_start_override,
+        work_end_override,
+        calc_mode_override,
+    )?;
+    let dir = attendance_history_dir(root);
+    fs::create_dir_all(&dir).map_err(|e| format!("创建考勤历史存档目录失败: {e}"))?;
+
+    let work_start_secs = parse_hms_to_secs(&summary.work_start_time).unwrap_or(9 * 3600);
+    let work_end_secs = parse_hms_to_secs(&summary.work_end_time).unwrap_or(17 * 3600 + 30 * 60);
+    let archives = load_all_archives_from_root(root, summary.job_number);
+
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("【历史年份加班时长与加班费汇总】".to_string());
+    lines.push(format!(
+        "标准班次,{}-{},加班时薪(元/时),{:.2},计算方式,{}",
+        summary.work_start_time,
+        summary.work_end_time,
+        summary.overtime_hourly_rate,
+        summary.overtime_calc_mode
+    ));
+    lines.push(
+        "年份,打卡天数,工作日加班天数,周末节假日加班天数,工作日加班(小时),周末节假日加班(小时),全年总加班(小时),应得加班费(元),漏打卡天数,请假天数"
+            .to_string(),
+    );
+    for y in &summary.years {
+        lines.push(format!(
+            "{},{},{},{},{:.2},{:.2},{:.2},{:.2},{},{}",
+            y.year,
+            y.clocked_days,
+            y.workday_overtime_days,
+            y.weekend_overtime_days,
+            y.workday_overtime_hours,
+            y.weekend_overtime_hours,
+            y.total_overtime_hours,
+            y.overtime_pay,
+            y.miss_days,
+            y.leave_days
+        ));
+    }
+    lines.push(format!(
+        "累计汇总,,{},{},{:.2},{:.2},{:.2},{:.2},,",
+        summary.years.iter().map(|y| y.workday_overtime_days).sum::<usize>(),
+        summary.years.iter().map(|y| y.weekend_overtime_days).sum::<usize>(),
+        summary.cumulative_workday_hours,
+        summary.cumulative_weekend_hours,
+        summary.cumulative_overtime_hours,
+        summary.cumulative_overtime_pay
+    ));
+
+    lines.push(String::new());
+    lines.push("【加班日明细记录】".to_string());
+    lines.push("年份,日期,星期,类型,上班打卡,下班打卡,原始打卡串,加班时长(小时),折算加班费(元)".to_string());
+    for (_, arch) in &archives {
+        for day in &arch.snapshot.days {
+            let ot_secs = calc_day_overtime_secs(
+                day,
+                work_start_secs,
+                work_end_secs,
+                &summary.overtime_calc_mode,
+            );
+            if ot_secs == 0 {
+                continue;
+            }
+            let hrs = ot_secs as f64 / 3600.0;
+            let pay = round2(hrs * summary.overtime_hourly_rate);
+            let kind_label = if day.is_workday { "工作日加班" } else { "周末/节假日加班" };
+            lines.push(format!(
+                "{},{},{},{},{},{},{},{:.2},{:.2}",
+                arch.year,
+                csv_cell_safe(&day.date),
+                csv_cell_safe(&day.weekday_str),
+                csv_cell_safe(kind_label),
+                csv_cell_safe(&day.clock_in),
+                csv_cell_safe(&day.clock_out),
+                csv_cell_safe(&day.clock),
+                round2(hrs),
+                pay
+            ));
+        }
+    }
+
+    let suffix = if summary.job_number > 0 {
+        format!("_工号{}", summary.job_number)
+    } else {
+        String::new()
+    };
+    let out_path = dir.join(format!("加班统计汇总{suffix}.csv"));
+    let content = format!("\u{feff}{}\r\n", lines.join("\r\n"));
+    crate::store::atomic_write_text(&out_path, &content)?;
+    Ok(out_path)
+}
+
+#[tauri::command]
+pub fn get_attendance_history_summary(
+    app: AppHandle,
+    job_number: Option<i64>,
+    hourly_rate: Option<f64>,
+    work_start_time: Option<String>,
+    work_end_time: Option<String>,
+    calc_mode: Option<String>,
+) -> Result<AttendanceHistorySummary, String> {
+    let root = data_root_dir(&app)?;
+    let cfg = load_attendance_config_from_root(&root)?;
+    summarize_attendance_history_from_root(
+        &root,
+        &cfg,
+        job_number,
+        hourly_rate,
+        work_start_time.as_deref(),
+        work_end_time.as_deref(),
+        calc_mode.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn load_attendance_archive_year(
+    app: AppHandle,
+    year: i32,
+    job_number: Option<i64>,
+) -> Result<Option<AttendanceYearSnapshot>, String> {
+    let root = data_root_dir(&app)?;
+    let cfg = load_attendance_config_from_root(&root)?;
+    let eff_job = job_number
+        .filter(|j| is_valid_job_number(*j))
+        .unwrap_or(cfg.job_number);
+    let archives = load_all_archives_from_root(&root, eff_job);
+    Ok(archives
+        .into_iter()
+        .find(|(_, a)| a.year == year)
+        .map(|(_, a)| a.snapshot))
+}
+
+#[tauri::command]
+pub async fn sync_attendance_history_years(
+    app: AppHandle,
+    start_year: i32,
+    end_year: i32,
+    job_number: Option<i64>,
+) -> Result<AttendanceHistorySyncResult, String> {
+    let cur_year = Local::now().year();
+    let s_year = start_year.clamp(2010, cur_year + 1);
+    let e_year = end_year.clamp(s_year, (s_year + 15).min(cur_year + 1));
+
+    let root = data_root_dir(&app)?;
+    let cfg = load_attendance_config_from_root(&root)?;
+    let eff_job = job_number
+        .filter(|j| is_valid_job_number(*j))
+        .unwrap_or(cfg.job_number);
+    if !is_valid_job_number(eff_job) {
+        return Err("请先配置有效的数字员工工号 (jobNumber，如 30001398)".to_string());
+    }
+    if cfg.x_token.trim().is_empty() {
+        return Err("尚未配置考勤 X-token，请先扫码登录获取或手动粘贴".to_string());
+    }
+
+    emit_app_log(
+        &app,
+        format!("🗂️ [考勤归档] 开始批量同步 {s_year}~{e_year} 年历史考勤记录（工号 {eff_job}）..."),
+    );
+
+    let mut synced_years = Vec::new();
+    let mut skipped_empty_years = Vec::new();
+    let mut failed_years = Vec::new();
+
+    for y in (s_year..=e_year).rev() {
+        match query_and_save_attendance(&app, Some(y), Some(eff_job), false).await {
+            Ok(snap) => {
+                if snapshot_has_activity(&snap) || y == cur_year {
+                    synced_years.push(y);
+                } else {
+                    skipped_empty_years.push(y);
+                }
+            }
+            Err(e) => {
+                if e.starts_with("TOKEN_EXPIRED:") {
+                    return Err(e);
+                }
+                failed_years.push(format!("{y}年: {e}"));
+            }
+        }
+    }
+
+    let fresh_cfg = load_attendance_config_from_root(&root)?;
+    let summary = summarize_attendance_history_from_root(
+        &root,
+        &fresh_cfg,
+        Some(eff_job),
+        None,
+        None,
+        None,
+        None,
+    )?;
+
+    emit_app_log(
+        &app,
+        format!(
+            "✅ [考勤归档] 同步完成：已归档 {} 个年份（跳过空年份 {} 个），累计加班 {:.2} 小时，折算加班费 ¥{:.2}",
+            synced_years.len(),
+            skipped_empty_years.len(),
+            summary.cumulative_overtime_hours,
+            summary.cumulative_overtime_pay
+        ),
+    );
+
+    Ok(AttendanceHistorySyncResult {
+        synced_years,
+        skipped_empty_years,
+        failed_years,
+        summary,
+    })
+}
+
+#[tauri::command]
+pub fn delete_attendance_archive_year(
+    app: AppHandle,
+    year: i32,
+    job_number: Option<i64>,
+) -> Result<AttendanceHistorySummary, String> {
+    let root = data_root_dir(&app)?;
+    let cfg = load_attendance_config_from_root(&root)?;
+    let eff_job = job_number
+        .filter(|j| is_valid_job_number(*j))
+        .unwrap_or(cfg.job_number);
+    let archives = load_all_archives_from_root(&root, eff_job);
+    let dir = attendance_history_dir(&root);
+    for (p, arch) in archives {
+        if arch.year == year && p.starts_with(&dir) {
+            fs::remove_file(&p).map_err(|e| format!("删除考勤存档文件失败: {e}"))?;
+        }
+    }
+    summarize_attendance_history_from_root(&root, &cfg, Some(eff_job), None, None, None, None)
+}
+
+#[tauri::command]
+pub fn open_attendance_history_dir(app: AppHandle) -> Result<String, String> {
+    let root = data_root_dir(&app)?;
+    let dir = attendance_history_dir(&root);
+    fs::create_dir_all(&dir).map_err(|e| format!("创建考勤历史存档目录失败: {e}"))?;
+    let path_str = dir.to_string_lossy().to_string();
+    app.opener()
+        .open_path(path_str.clone(), None::<&str>)
+        .map_err(|e| format!("打开考勤历史存档目录失败: {e}"))?;
+    Ok(path_str)
+}
+
+#[tauri::command]
+pub fn export_attendance_overtime_csv(
+    app: AppHandle,
+    job_number: Option<i64>,
+    hourly_rate: Option<f64>,
+    work_start_time: Option<String>,
+    work_end_time: Option<String>,
+    calc_mode: Option<String>,
+) -> Result<String, String> {
+    let root = data_root_dir(&app)?;
+    let cfg = load_attendance_config_from_root(&root)?;
+    let out_path = export_attendance_overtime_csv_to_root(
+        &root,
+        &cfg,
+        job_number,
+        hourly_rate,
+        work_start_time.as_deref(),
+        work_end_time.as_deref(),
+        calc_mode.as_deref(),
+    )?;
+    let path_str = out_path.to_string_lossy().to_string();
+    emit_app_log(&app, format!("📊 [考勤导出] 已导出历史加班汇总表至 {path_str}"));
+    Ok(path_str)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2043,5 +2855,137 @@ mod tests {
         // Expired token stops heartbeat even if flag was true
         cfg.token_status = "expired".into();
         assert!(!should_run_attendance_heartbeat(&cfg, true));
+    }
+
+    #[test]
+    fn test_overtime_duration_rules_workday_weekend_and_modes() {
+        let work_start = 9 * 3600; // 09:00
+        let work_end = 17 * 3600 + 30 * 60; // 17:30
+
+        let make_day = |date: &str, is_workday: bool, cin: &str, cout: &str, status: &str, leave: Option<&str>| {
+            AttendanceDayRecord {
+                date: date.to_string(),
+                month: 7,
+                clock: format!("{cin}-{cout}"),
+                clock_in: cin.to_string(),
+                clock_out: cout.to_string(),
+                is_supplement: false,
+                is_workday,
+                day_type: if is_workday { "workday" } else { "weekend" }.to_string(),
+                day_label: if is_workday { "工作日" } else { "周末" }.to_string(),
+                weekday_str: "周一".to_string(),
+                leave_type: leave.map(|s| s.to_string()),
+                status: status.to_string(),
+                anomaly_reason: String::new(),
+                is_today_pending_off: false,
+            }
+        };
+
+        // 1. Arrive early 08:45, leave on time 17:30 -> 0 in after_end_net & after_end_raw, 15m in span_excess
+        let d_ontime = make_day("2026-07-06", true, "08:45:00", "17:30:00", "normal", None);
+        assert_eq!(calc_day_overtime_secs(&d_ontime, work_start, work_end, "after_end_net"), 0);
+        assert_eq!(calc_day_overtime_secs(&d_ontime, work_start, work_end, "after_end_raw"), 0);
+        assert_eq!(calc_day_overtime_secs(&d_ontime, work_start, work_end, "span_excess"), 15 * 60);
+
+        // 2. Arrive 08:50, leave 19:30 -> 2h in after_end_net & after_end_raw, 2h10m in span_excess
+        let d_ot = make_day("2026-07-07", true, "08:50:00", "19:30:00", "normal", None);
+        assert_eq!(calc_day_overtime_secs(&d_ot, work_start, work_end, "after_end_net"), 2 * 3600);
+        assert_eq!(calc_day_overtime_secs(&d_ot, work_start, work_end, "after_end_raw"), 2 * 3600);
+        assert_eq!(calc_day_overtime_secs(&d_ot, work_start, work_end, "span_excess"), 2 * 3600 + 10 * 60);
+
+        // 3. Arrive late 09:30, leave 20:30 -> 2.5h net (3h - 0.5h late), 3h raw
+        let d_late = make_day("2026-07-08", true, "09:30:00", "20:30:00", "normal", None);
+        assert_eq!(calc_day_overtime_secs(&d_late, work_start, work_end, "after_end_net"), 2 * 3600 + 30 * 60);
+        assert_eq!(calc_day_overtime_secs(&d_late, work_start, work_end, "after_end_raw"), 3 * 3600);
+
+        // 4. Past midnight punch 09:00 -> 01:00 next day => 7.5h overtime
+        let d_mid = make_day("2026-07-09", true, "09:00:00", "01:00:00", "normal", None);
+        assert_eq!(calc_day_overtime_secs(&d_mid, work_start, work_end, "after_end_net"), 7 * 3600 + 30 * 60);
+
+        // 5. Weekend 09:30 - 17:30 => full 8h overtime
+        let d_wknd = make_day("2026-07-11", false, "09:30:00", "17:30:00", "overtime", None);
+        assert_eq!(calc_day_overtime_secs(&d_wknd, work_start, work_end, "after_end_net"), 8 * 3600);
+
+        // 6. Leave day is always 0
+        let d_leave = make_day("2026-07-10", true, "09:00:00", "20:00:00", "leave", Some("年假"));
+        assert_eq!(calc_day_overtime_secs(&d_leave, work_start, work_end, "after_end_net"), 0);
+    }
+
+    #[test]
+    fn test_attendance_history_archive_multi_year_summary_and_csv() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+
+        // Year 2025: 2025-07-07 (Mon) 08:50-19:30 (2h workday) + 2025-07-12 (Sat) 10:00-15:00 (5h weekend) => 7h
+        let raw_2025 = json!({
+            "code": 1,
+            "msg": "成功",
+            "clockInfo": [{
+                "month": "7",
+                "clockDetail": [
+                    { "date": "2025-07-07", "clock": "08:50:00-19:30:00" },
+                    { "date": "2025-07-12", "clock": "10:00:00-15:00:00" }
+                ]
+            }]
+        });
+        let snap_2025 = build_attendance_snapshot(&raw_2025, 30001398, 2025, "2026-12-08", "10:00", "18:30");
+        let path_2025 = save_attendance_year_archive_to_root(root, &snap_2025).unwrap();
+        assert!(path_2025.exists());
+        assert!(path_2025.starts_with(attendance_history_dir(root)));
+
+        // Year 2026: cached_snapshot only (auto-seeded into archive folder)
+        // 2026-07-06 (Mon) 09:00-20:30 (3h workday)
+        let raw_2026 = json!({
+            "code": 1,
+            "msg": "成功",
+            "clockInfo": [{
+                "month": "7",
+                "clockDetail": [
+                    { "date": "2026-07-06", "clock": "09:00:00-20:30:00" }
+                ]
+            }]
+        });
+        let snap_2026 = build_attendance_snapshot(&raw_2026, 30001398, 2026, "2026-12-08", "10:00", "18:30");
+
+        let mut cfg = AttendanceConfig::default();
+        cfg.job_number = 30001398;
+        cfg.cached_snapshot = Some(snap_2026);
+        assert_eq!(cfg.work_start_time, "09:00");
+        assert_eq!(cfg.work_end_time, "17:30");
+        assert!((cfg.overtime_hourly_rate - 400.0).abs() < 1e-6);
+
+        // Default rate 400 RMB/hour: 2025 = 7h (2800), 2026 = 3h (1200) => cumulative = 10h (4000)
+        let sum_default =
+            summarize_attendance_history_from_root(root, &cfg, None, None, None, None, None)
+                .unwrap();
+        assert_eq!(sum_default.years.len(), 2);
+        assert_eq!(sum_default.years[0].year, 2026);
+        assert_eq!(sum_default.years[1].year, 2025);
+        assert!((sum_default.years[0].total_overtime_hours - 3.0).abs() < 1e-6);
+        assert!((sum_default.years[0].overtime_pay - 1200.0).abs() < 1e-6);
+        assert!((sum_default.years[1].workday_overtime_hours - 2.0).abs() < 1e-6);
+        assert!((sum_default.years[1].weekend_overtime_hours - 5.0).abs() < 1e-6);
+        assert!((sum_default.years[1].total_overtime_hours - 7.0).abs() < 1e-6);
+        assert!((sum_default.years[1].overtime_pay - 2800.0).abs() < 1e-6);
+        assert!((sum_default.cumulative_overtime_hours - 10.0).abs() < 1e-6);
+        assert!((sum_default.cumulative_overtime_pay - 4000.0).abs() < 1e-6);
+
+        // Custom rate override 500 RMB/hour => cumulative = 5000
+        let sum_custom =
+            summarize_attendance_history_from_root(root, &cfg, None, Some(500.0), None, None, None)
+                .unwrap();
+        assert!((sum_custom.overtime_hourly_rate - 500.0).abs() < 1e-6);
+        assert!((sum_custom.cumulative_overtime_pay - 5000.0).abs() < 1e-6);
+
+        // CSV export contains both yearly summary and daily rows
+        let csv_path =
+            export_attendance_overtime_csv_to_root(root, &cfg, None, Some(400.0), None, None, None)
+                .unwrap();
+        assert!(csv_path.exists());
+        let csv_text = fs::read_to_string(&csv_path).unwrap();
+        assert!(csv_text.contains("2025"));
+        assert!(csv_text.contains("2026"));
+        assert!(csv_text.contains("4000.00"));
+        assert!(csv_text.contains("2025-07-12"));
     }
 }

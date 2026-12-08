@@ -858,8 +858,62 @@ export interface AttendanceConfig {
   lastHeartbeatAt: string;
   autoRemindEnabled: boolean;
   eveningRemindTime: string;
+  workStartTime?: string;
+  workEndTime?: string;
+  overtimeHourlyRate?: number;
+  overtimeCalcMode?: "after_end_net" | "after_end_raw" | "span_excess" | string;
   soap: AttendanceSoapConfig;
   cachedSnapshot?: AttendanceYearSnapshot | null;
+}
+
+export interface AttendanceMonthOvertimeSummary {
+  month: number;
+  workdayOvertimeHours: number;
+  weekendOvertimeHours: number;
+  totalOvertimeHours: number;
+  overtimeDays: number;
+  overtimePay: number;
+}
+
+export interface AttendanceYearOvertimeSummary {
+  year: number;
+  jobNumber: number;
+  savedAt: string;
+  fileName: string;
+  filePath: string;
+  clockedDays: number;
+  workdayOvertimeDays: number;
+  weekendOvertimeDays: number;
+  overtimeDays: number;
+  workdayOvertimeHours: number;
+  weekendOvertimeHours: number;
+  totalOvertimeHours: number;
+  overtimePay: number;
+  missDays: number;
+  leaveDays: number;
+  monthly: AttendanceMonthOvertimeSummary[];
+}
+
+export interface AttendanceHistorySummary {
+  archiveDir: string;
+  jobNumber: number;
+  workStartTime: string;
+  workEndTime: string;
+  overtimeHourlyRate: number;
+  overtimeCalcMode: string;
+  years: AttendanceYearOvertimeSummary[];
+  cumulativeOvertimeDays: number;
+  cumulativeWorkdayHours: number;
+  cumulativeWeekendHours: number;
+  cumulativeOvertimeHours: number;
+  cumulativeOvertimePay: number;
+}
+
+export interface AttendanceHistorySyncResult {
+  syncedYears: number[];
+  skippedEmptyYears: number[];
+  failedYears: string[];
+  summary: AttendanceHistorySummary;
 }
 
 export interface AttendancePushResult {
