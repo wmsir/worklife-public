@@ -812,6 +812,9 @@ pub async fn fetch_attendance_detail(
     if status >= 400 {
         return Err(format!("考勤接口返回 HTTP {status}: {}", text.chars().take(200).collect::<String>()));
     }
+    if crate::worktime::client::looks_like_html_login_page(&text) {
+        return Err("TOKEN_EXPIRED: 考勤接口重定向至登录页，X-token 已失效".to_string());
+    }
 
     let parsed: Value = serde_json::from_str(&text)
         .map_err(|e| format!("解析考勤 JSON 响应失败: {e} ({})", text.chars().take(120).collect::<String>()))?;

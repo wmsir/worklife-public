@@ -14,7 +14,9 @@ use super::calendar::{
     days_in_month, get_day_info, get_quarter, local_end_of_day_ms, local_midnight_ms,
     ms_to_local_ymd,
 };
-use super::client::{val_as_f64, val_as_i64, val_as_str, WorktimeEngine};
+use super::client::{
+    is_devops_auth_expired_error, val_as_f64, val_as_i64, val_as_str, WorktimeEngine,
+};
 use super::constants::SPACE_INDENT;
 
 fn log_line(app: Option<&AppHandle>, msg: impl Into<String>) {
@@ -67,7 +69,13 @@ pub async fn keep_alive_ping(
                 .or_else(|| res_json.get("message"))
                 .map(val_as_str)
                 .unwrap_or_else(|| "会话可能已失效".to_string());
-            return Err(format!("保活接口返回异常状态: code={code}, msg={msg}"));
+            let err_text = format!("保活接口返回异常状态: code={code}, msg={msg}");
+            if code == 401 || is_devops_auth_expired_error(&msg) {
+                engine
+                    .handle_devops_session_expired(app, &format!("code={code}, {msg}"))
+                    .await;
+            }
+            return Err(err_text);
         }
     }
     let (_, ka_url) = engine.resolve_endpoint("keep_alive", &[]).await;
@@ -78,7 +86,10 @@ pub async fn keep_alive_ping(
             .map(val_as_str)
             .unwrap_or_default();
         if user_erp.trim().is_empty() {
-            return Err("会话已失效：保活接口未返回有效 userErp，请重新登录".to_string());
+            engine
+                .handle_devops_session_expired(app, "保活接口未返回有效 userErp")
+                .await;
+            return Err("会话已失效：保活接口未返回有效 userErp，已自动退出，请重新登录".to_string());
         }
     }
     Ok(res_json)

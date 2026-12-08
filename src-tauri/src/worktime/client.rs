@@ -273,6 +273,167 @@ fn is_webapi_url(url: &str) -> bool {
     url.to_ascii_lowercase().contains("/devops-api/webapi/")
 }
 
+fn looks_like_network_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("error sending request")
+        || low.contains("timed out")
+        || low.contains("timeout")
+        || low.contains("connection refused")
+        || low.contains("connection reset")
+        || low.contains("dns error")
+        || err.contains("网络波动")
+        || err.contains("网络请求失败")
+}
+
+pub fn looks_like_html_login_page(body: &str) -> bool {
+    let trimmed = body.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let head: String = trimmed.chars().take(4096).collect();
+    let low = head.to_ascii_lowercase();
+    let is_html = low.starts_with("<!doctype html")
+        || low.starts_with("<html")
+        || (low.contains("<html") && low.contains("<head"))
+        || (low.contains("<form") && low.contains("<input"));
+    if !is_html {
+        return false;
+    }
+    low.contains("login")
+        || low.contains("sso")
+        || low.contains("cas")
+        || low.contains("oauth")
+        || low.contains("signin")
+        || low.contains("password")
+        || head.contains("登录")
+        || head.contains("认证")
+        || head.contains("扫码")
+}
+
+pub fn looks_like_auth_expired_text(text: &str) -> bool {
+    if text.contains("DevOps 主会话仍有效") || looks_like_network_error(text) {
+        return false;
+    }
+    let low = text.to_ascii_lowercase();
+    text.contains("会话已失效")
+        || text.contains("会话可能已失效")
+        || text.contains("会话已过期")
+        || text.contains("会话过期")
+        || text.contains("登录会话已过期")
+        || text.contains("登录已过期")
+        || text.contains("登录过期")
+        || text.contains("登录已失效")
+        || text.contains("登录失效")
+        || text.contains("登录凭据已失效")
+        || text.contains("登录超时")
+        || text.contains("尚未完成登录认证")
+        || text.contains("请重新登录")
+        || text.contains("重定向至登录页")
+        || text.contains("返回登录页")
+        || text.contains("未认证")
+        || text.contains("认证失败")
+        || text.contains("认证失效")
+        || text.contains("身份验证失败")
+        || text.contains("凭据失效")
+        || text.contains("令牌失效")
+        || text.contains("令牌过期")
+        || text.contains("未登录")
+        || low.contains("token已失效")
+        || low.contains("token失效")
+        || low.contains("token已过期")
+        || low.contains("token过期")
+        || low.contains("无效token")
+        || low.contains("无效的token")
+        || low.contains("token expired")
+        || low.contains("token is expired")
+        || low.contains("invalid token")
+        || low.contains("token invalid")
+        || low.contains("jwt expired")
+        || low.contains("session expired")
+        || low.contains("login expired")
+        || low.contains("not logged in")
+        || low.contains("unauthorized")
+        || low.contains("unauthenticated")
+}
+
+pub fn is_devops_auth_expired_error(err: &str) -> bool {
+    if err.contains("DevOps 主会话仍有效")
+        || looks_like_network_error(err)
+        || err.trim() == "未登录：请先登录 DevOps"
+    {
+        return false;
+    }
+    let low = err.to_ascii_lowercase();
+    low.contains("http 状态码 401")
+        || low.contains("http 401")
+        || low.contains("code=401")
+        || looks_like_auth_expired_text(err)
+}
+
+pub fn detect_json_auth_expired(body: &Value) -> Option<String> {
+    let obj = body.as_object()?;
+    let code_i64 = obj
+        .get("code")
+        .or_else(|| obj.get("status"))
+        .and_then(val_as_i64);
+    if matches!(code_i64, Some(0 | 1 | 200)) {
+        return None;
+    }
+    let code_str = obj
+        .get("code")
+        .or_else(|| obj.get("errCode"))
+        .map(val_as_str)
+        .unwrap_or_default();
+    let code_low = code_str.trim().to_ascii_lowercase();
+    let msg = obj
+        .get("msg")
+        .or_else(|| obj.get("message"))
+        .or_else(|| obj.get("errMsg"))
+        .or_else(|| obj.get("error"))
+        .map(val_as_str)
+        .unwrap_or_default();
+    let msg_trim = msg.trim();
+
+    if code_i64 == Some(401)
+        || matches!(
+            code_low.as_str(),
+            "401"
+                | "unauthorized"
+                | "unauthenticated"
+                | "token_expired"
+                | "invalid_token"
+                | "session_expired"
+                | "not_logged_in"
+        )
+    {
+        let code_disp = if code_str.trim().is_empty() {
+            "401"
+        } else {
+            code_str.trim()
+        };
+        let detail = if msg_trim.is_empty() {
+            format!("code={code_disp}")
+        } else {
+            format!("code={code_disp}, {}", truncate_chars(msg_trim, 120))
+        };
+        return Some(detail);
+    }
+
+    let explicitly_failed = code_i64.is_some()
+        || obj.get("success") == Some(&Value::Bool(false))
+        || (!code_low.is_empty()
+            && !matches!(code_low.as_str(), "0" | "1" | "200" | "ok" | "success"));
+    if explicitly_failed && !msg_trim.is_empty() && looks_like_auth_expired_text(msg_trim) {
+        let detail = if !code_str.trim().is_empty() {
+            format!("code={}, {}", code_str.trim(), truncate_chars(msg_trim, 120))
+        } else {
+            truncate_chars(msg_trim, 120)
+        };
+        return Some(detail);
+    }
+    None
+}
+
 pub fn val_as_i64(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
@@ -515,6 +676,85 @@ impl WorktimeEngine {
 
     pub async fn clear_authenticated_user(&self) {
         self.state.write().await.current_user = None;
+    }
+
+    /// Invalidates in-memory & persisted DevOps session credentials when token/cookie expiry is
+    /// confirmed, stops background keep-alive immediately, and emits a deduplicated
+    /// `devops-session-expired` event so the UI logs out and prompts the user to re-login.
+    pub async fn handle_devops_session_expired(
+        &self,
+        app: Option<&AppHandle>,
+        reason: &str,
+    ) -> bool {
+        let (was_active, user_name) = {
+            let mut st = self.state.write().await;
+            let had_user = st.current_user.is_some();
+            let had_cookies = !st.cookies.is_empty();
+            let uname = st
+                .current_user
+                .as_ref()
+                .and_then(|u| {
+                    u.get("name")
+                        .or_else(|| u.get("realName"))
+                        .or_else(|| u.get("userName"))
+                        .or_else(|| u.get("userErp"))
+                        .or_else(|| u.get("erp"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .unwrap_or_default();
+            st.current_user = None;
+            st.cookies.clear();
+            (had_user || had_cookies, uname)
+        };
+
+        if !was_active {
+            return false;
+        }
+
+        let clean_reason = truncate_chars(reason.trim(), 180);
+        let display_reason = if clean_reason.is_empty() {
+            "登录凭据或 Token 已失效".to_string()
+        } else {
+            clean_reason
+        };
+
+        if let Some(a) = app {
+            if let Ok(mut cfg) = load_settings_sync(a) {
+                let mut changed = false;
+                if !cfg.cookies.is_empty() {
+                    cfg.cookies.clear();
+                    changed = true;
+                }
+                if cfg.last_user.is_some() {
+                    cfg.last_user = None;
+                    changed = true;
+                }
+                if changed {
+                    let _ = save_settings_sync(a, &cfg);
+                }
+            }
+            let expired_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            let message = format!(
+                "DevOps 登录凭据已失效（{display_reason}），已自动退出登录，请重新登录"
+            );
+            emit_app_log(
+                a,
+                format!("🔒 [登录失效] {message}（后台保活已自动停止）"),
+            );
+            let _ = a.emit(
+                "devops-session-expired",
+                json!({
+                    "reason": display_reason,
+                    "message": message,
+                    "userName": user_name,
+                    "expiredAt": expired_at,
+                }),
+            );
+        }
+        true
     }
 
     pub async fn require_logged_in(&self) -> Result<(), String> {
@@ -1092,31 +1332,62 @@ impl WorktimeEngine {
         }
     }
 
-    async fn format_401_error(&self, url: &str, text: &str) -> String {
+    async fn format_401_error(&self, app: Option<&AppHandle>, url: &str, text: &str) -> String {
         let base_msg = truncate_chars(text, 250);
         if is_webapi_url(url) {
             let snapshot = self.cookies_snapshot().await;
-            let main_ok = self.probe_cookies_user_only(&snapshot).await.is_ok();
-            if main_ok {
-                return format!(
-                    "HTTP 状态码 401（代码库 Coding/WebAPI 会话未授权或已过期，DevOps 主会话仍有效；请点击「同步代码库授权」或在左侧栏重新登录）{}",
-                    if base_msg.trim().is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {base_msg}")
-                    }
-                );
-            }
-            return format!(
-                "HTTP 状态码 401（DevOps 登录会话已过期，请点击左侧栏重新「网页/扫码登录」或粘贴最新 Cookie）{}",
-                if base_msg.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(": {base_msg}")
+            match self.probe_cookies_user_only(&snapshot).await {
+                Ok(_) => {
+                    return format!(
+                        "HTTP 状态码 401（代码库 Coding/WebAPI 会话未授权或已过期，DevOps 主会话仍有效；请点击「同步代码库授权」或在左侧栏重新登录）{}",
+                        if base_msg.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {base_msg}")
+                        }
+                    );
                 }
-            );
+                Err(probe_err) => {
+                    if is_devops_auth_expired_error(&probe_err) {
+                        self.handle_devops_session_expired(
+                            app,
+                            &format!("HTTP 401 ({probe_err})"),
+                        )
+                        .await;
+                        return format!(
+                            "HTTP 状态码 401（DevOps 登录会话已过期，已自动退出，请点击左侧栏重新「网页/扫码登录」或粘贴最新 Cookie）{}",
+                            if base_msg.trim().is_empty() {
+                                String::new()
+                            } else {
+                                format!(": {base_msg}")
+                            }
+                        );
+                    }
+                    return format!(
+                        "HTTP 状态码 401（代码库会话校验失败，且主会话探测异常：{probe_err}）{}",
+                        if base_msg.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {base_msg}")
+                        }
+                    );
+                }
+            }
         }
-        format!("HTTP 状态码 401: {base_msg}")
+        let reason = if base_msg.trim().is_empty() {
+            "HTTP 401 未授权/登录凭据已失效".to_string()
+        } else {
+            format!("HTTP 401: {}", truncate_chars(base_msg.trim(), 120))
+        };
+        self.handle_devops_session_expired(app, &reason).await;
+        format!(
+            "HTTP 状态码 401（DevOps 登录会话已失效，已自动退出，请重新登录）{}",
+            if base_msg.trim().is_empty() {
+                String::new()
+            } else {
+                format!(": {base_msg}")
+            }
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1139,7 +1410,7 @@ impl WorktimeEngine {
         } else {
             Some(extra_headers.as_slice())
         };
-        let (status, text) = self
+        let (mut status, mut text) = self
             .api_request_with_headers(
                 app,
                 method.clone(),
@@ -1161,7 +1432,7 @@ impl WorktimeEngine {
                 "🔄 [WebAPI 401 自动恢复] 检测到代码库接口返回 401，正在尝试同步 Cookie 并预热 /codingRoot/ 会话后自动重试...".to_string(),
             );
             if self.recover_webapi_session_on_401(app).await {
-                return self
+                let retry_res = self
                     .api_request_with_headers(
                         app,
                         method,
@@ -1174,9 +1445,35 @@ impl WorktimeEngine {
                         max_retries,
                         silent,
                     )
+                    .await?;
+                status = retry_res.0;
+                text = retry_res.1;
+            }
+        }
+
+        if !silent {
+            if status == 401 {
+                if is_webapi_url(&url) {
+                    let snapshot = self.cookies_snapshot().await;
+                    if let Err(probe_err) = self.probe_cookies_user_only(&snapshot).await {
+                        if is_devops_auth_expired_error(&probe_err) {
+                            self.handle_devops_session_expired(
+                                app,
+                                &format!("HTTP 401 ({probe_err})"),
+                            )
+                            .await;
+                        }
+                    }
+                } else {
+                    self.handle_devops_session_expired(app, "HTTP 401 未授权/登录凭据已失效")
+                        .await;
+                }
+            } else if (200..300).contains(&status) && looks_like_html_login_page(&text) {
+                self.handle_devops_session_expired(app, "接口重定向至登录页，登录凭据已失效")
                     .await;
             }
         }
+
         Ok((status, text))
     }
 
@@ -1247,7 +1544,19 @@ impl WorktimeEngine {
         }
         if !(200..300).contains(&status) {
             if status == 401 {
-                return Err(self.format_401_error(&url, &text).await);
+                return Err(self.format_401_error(app, &url, &text).await);
+            }
+            if status == 403
+                && (endpoint_key == "user_info"
+                    || endpoint_key == "keep_alive"
+                    || looks_like_auth_expired_text(&text))
+            {
+                self.handle_devops_session_expired(app, "HTTP 403 登录凭据已失效或未认证")
+                    .await;
+                return Err(format!(
+                    "HTTP 状态码 403（DevOps 登录会话已失效，已自动退出，请重新登录）: {}",
+                    truncate_chars(&text, 250)
+                ));
             }
             return Err(format!(
                 "HTTP 状态码 {status}: {}",
@@ -1257,8 +1566,22 @@ impl WorktimeEngine {
         if text.trim().is_empty() {
             return Ok((status, json!({ "status": status })));
         }
+        if looks_like_html_login_page(&text) {
+            self.handle_devops_session_expired(app, "接口重定向至登录页，登录凭据已失效")
+                .await;
+            return Err("会话已失效：接口返回登录页面，已自动退出，请重新登录".to_string());
+        }
         match serde_json::from_str::<Value>(&text) {
-            Ok(v) => Ok((status, v)),
+            Ok(v) => {
+                if let Some(expired_reason) = detect_json_auth_expired(&v) {
+                    self.handle_devops_session_expired(app, &expired_reason)
+                        .await;
+                    return Err(format!(
+                        "会话已失效（{expired_reason}），已自动退出，请重新登录"
+                    ));
+                }
+                Ok((status, v))
+            }
             Err(_) => Ok((status, json!({ "status": status, "text": text }))),
         }
     }
@@ -1371,13 +1694,31 @@ impl WorktimeEngine {
             .send()
             .await
             .map_err(|e| format!("探测会话失败: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("HTTP {}", resp.status().as_u16()));
+        let status = resp.status().as_u16();
+        if status == 401 {
+            return Err("HTTP 401（登录凭据已失效）".to_string());
         }
-        let body: Value = resp
-            .json()
+        if status == 403 {
+            return Err("HTTP 403（登录凭据已失效）".to_string());
+        }
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            return Err(format!("会话已失效：重定向至登录页 (HTTP {status})"));
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("HTTP {status}"));
+        }
+        let text = resp
+            .text()
             .await
+            .map_err(|e| format!("读取用户信息响应失败: {e}"))?;
+        if looks_like_html_login_page(&text) {
+            return Err("会话已失效：返回登录页".to_string());
+        }
+        let body: Value = serde_json::from_str(&text)
             .map_err(|e| format!("解析用户信息 JSON 失败: {e}"))?;
+        if let Some(expired_reason) = detect_json_auth_expired(&body) {
+            return Err(format!("会话已失效：{expired_reason}"));
+        }
         let data = body.get("data").cloned().unwrap_or(Value::Null);
         let erp = data
             .get("userErp")
@@ -1386,7 +1727,7 @@ impl WorktimeEngine {
             .unwrap_or("")
             .trim();
         if erp.is_empty() {
-            return Err("尚未完成登录认证".to_string());
+            return Err("会话已失效：尚未完成登录认证".to_string());
         }
         Ok(data)
     }
@@ -1402,6 +1743,8 @@ impl WorktimeEngine {
             .trim()
             .to_string();
         if erp.is_empty() {
+            self.handle_devops_session_expired(app, "未获取到有效用户信息")
+                .await;
             return Err("会话已失效，未获取到用户信息".to_string());
         }
 

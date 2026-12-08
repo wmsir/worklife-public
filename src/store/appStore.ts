@@ -7,6 +7,7 @@ import type {
   BackupRecord,
   BackupTask,
   Countdown,
+  DevopsSessionExpiredEvent,
   FinanceData,
   FinanceTransaction,
   Habit,
@@ -36,6 +37,8 @@ interface AppState {
 
   settings: Settings | null;
   user: WhoamiResult | null;
+  sessionExpiredNotice: DevopsSessionExpiredEvent | null;
+  devopsLoginRequestSeq: number;
   projects: Project[];
   todos: Todo[];
   templates: Template[];
@@ -48,6 +51,9 @@ interface AppState {
 
   setBusy: (busy: boolean) => void;
   setUser: (user: WhoamiResult | null) => void;
+  markSessionExpired: (notice: DevopsSessionExpiredEvent) => void;
+  clearSessionExpiredNotice: () => void;
+  requestDevopsLogin: () => void;
   setLogDrawerOpen: (open: boolean) => void;
   pushLog: (line: string, ts?: string) => void;
   clearLogs: () => void;
@@ -146,6 +152,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   settings: null,
   user: null,
+  sessionExpiredNotice: null,
+  devopsLoginRequestSeq: 0,
   projects: [],
   todos: [],
   templates: [],
@@ -157,7 +165,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   finance: null,
 
   setBusy: (busy) => set({ busy }),
-  setUser: (user) => set({ user }),
+  setUser: (user) =>
+    set((s) => ({
+      user,
+      sessionExpiredNotice: user ? null : s.sessionExpiredNotice,
+    })),
+  markSessionExpired: (notice) =>
+    set({
+      user: null,
+      sessionExpiredNotice: notice,
+    }),
+  clearSessionExpiredNotice: () => set({ sessionExpiredNotice: null }),
+  requestDevopsLogin: () =>
+    set((s) => ({ devopsLoginRequestSeq: s.devopsLoginRequestSeq + 1 })),
   setLogDrawerOpen: (open) => useLogStore.getState().setLogDrawerOpen(open),
 
   pushLog: (line, ts) => useLogStore.getState().pushLog(line, ts),

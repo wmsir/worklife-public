@@ -544,10 +544,33 @@ pub async fn upload_space_file(
         .await
         .map_err(|e| format!("读取上传响应失败: {e}"))?;
     if !(200..300).contains(&status) {
+        if status == 401 {
+            engine
+                .handle_devops_session_expired(app, "附件上传返回 HTTP 401，登录凭据已失效")
+                .await;
+            return Err(format!(
+                "附件上传 HTTP 401（DevOps 登录会话已失效，已自动退出，请重新登录）: {}",
+                truncate_chars(&text, 200)
+            ));
+        }
         return Err(format!("附件上传 HTTP {status}: {}", truncate_chars(&text, 200)));
+    }
+    if super::client::looks_like_html_login_page(&text) {
+        engine
+            .handle_devops_session_expired(app, "附件上传重定向至登录页，登录凭据已失效")
+            .await;
+        return Err("会话已失效：附件上传返回登录页面，已自动退出，请重新登录".to_string());
     }
     let res_json: Value = serde_json::from_str(&text)
         .map_err(|e| format!("解析上传响应 JSON 失败: {e} ({text})"))?;
+    if let Some(expired_reason) = super::client::detect_json_auth_expired(&res_json) {
+        engine
+            .handle_devops_session_expired(app, &expired_reason)
+            .await;
+        return Err(format!(
+            "会话已失效（{expired_reason}），已自动退出，请重新登录"
+        ));
+    }
     if res_json.get("code").and_then(val_as_i64) == Some(200) {
         let data = res_json.get("data").cloned().unwrap_or_else(|| json!({}));
         let id = data.get("id").map(val_as_str).unwrap_or_default();

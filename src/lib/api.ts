@@ -16,6 +16,7 @@ import type {
   CreateProjectTaskInput,
   CreateTaskSqlPairInput,
   CreateTaskSqlPairResult,
+  DevopsSessionExpiredEvent,
   FinanceData,
   FinanceTransaction,
   Habit,
@@ -599,6 +600,14 @@ export function onLoginWindowClosed(cb: () => void): Promise<UnlistenFn> {
 
 export function onLoginSucceeded(cb: (info: WhoamiResult) => void): Promise<UnlistenFn> {
   return listen<WhoamiResult>("login-succeeded", (ev) => {
+    if (ev.payload) cb(ev.payload);
+  });
+}
+
+export function onDevopsSessionExpired(
+  cb: (ev: DevopsSessionExpiredEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<DevopsSessionExpiredEvent>("devops-session-expired", (ev) => {
     if (ev.payload) cb(ev.payload);
   });
 }

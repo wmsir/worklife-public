@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useRef } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import { ConfirmDialogHost } from "./components/ConfirmDialog";
@@ -11,6 +11,7 @@ import {
   onAttendanceTokenExpired,
   onAttendanceUpdated,
   onBackupDone,
+  onDevopsSessionExpired,
   onLog,
 } from "./lib/api";
 import { TodayPage } from "./pages/TodayPage";
@@ -109,6 +110,7 @@ function RouteLoadingFallback() {
 }
 
 export default function App() {
+  const navigate = useNavigate();
   const { bootstrap, initialized, settings, setUser, refreshBackupConfig } =
     useAppStore(
       useShallow((s) => ({
@@ -203,7 +205,48 @@ export default function App() {
         store.setAttendanceConfig({ ...store.config, tokenStatus: "expired" });
       }
       useLogStore.getState().pushLog(`⚠️ 考勤 Token 失效：${ev.message}`);
-      toast.warning(`考勤登录凭据已失效：${ev.message}`);
+      toast.warning("考勤登录凭据已失效，请重新扫码登录", {
+        id: "attendance-token-expired",
+        description: ev.message,
+        duration: 12000,
+        action: {
+          label: "去重新登录",
+          onClick: () => navigate("/work/attendance"),
+        },
+      });
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => {});
+
+    onDevopsSessionExpired((ev) => {
+      if (!active) return;
+      const appState = useAppStore.getState();
+      const prevName = appState.user?.realName || "";
+      const userName = ev.userName || prevName;
+      appState.markSessionExpired({
+        reason: ev.reason,
+        message: ev.message,
+        userName,
+        expiredAt: ev.expiredAt,
+      });
+      void appState.refreshSettings().catch(() => {});
+      toast.error(
+        userName
+          ? `${userName} 的 DevOps 登录已失效，已自动退出`
+          : "DevOps 登录凭据已失效，已自动退出",
+        {
+          id: "devops-session-expired",
+          description: `${ev.reason || "Token 或会话已过期"}，请重新登录。`,
+          duration: 12000,
+          action: {
+            label: "立即重新登录",
+            onClick: () => useAppStore.getState().requestDevopsLogin(),
+          },
+        },
+      );
     })
       .then((fn) => {
         if (!active) fn();
@@ -226,7 +269,7 @@ export default function App() {
       active = false;
       for (const fn of unlisteners) fn();
     };
-  }, []);
+  }, [navigate]);
 
   useEffect(() => {
     if (!initialized || checkedStartupAuth.current) return;

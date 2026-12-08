@@ -620,6 +620,41 @@ export function WorkAttendancePage() {
         </div>
       </div>
 
+      {/* Token Expired Alert Banner */}
+      {config?.tokenStatus === "expired" && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50/90 px-4 py-3 text-xs text-rose-800 shadow-xs">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+            <div>
+              <div className="font-semibold text-rose-900">
+                考勤登录凭据 (X-token) 已失效，后台保活已自动暂停
+              </div>
+              <div className="mt-0.5 text-[11px] text-rose-700">
+                请重新扫码获取最新 X-token，或在配置栏手动粘贴新凭据以恢复考勤同步与漏打卡提醒。
+              </div>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleOpenQrLogin()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              <span>立即重新扫码登录</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLogoutToken()}
+              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>退出/清空凭据</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Config & SOAP Settings Panel */}
       {showSettings && (
         <div className="grid grid-cols-1 gap-4 rounded-2xl border border-indigo-200/80 bg-white p-4 shadow-sm lg:grid-cols-2">

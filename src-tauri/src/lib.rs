@@ -178,17 +178,18 @@ pub fn run() {
                             );
                         }
                         Err(e) => {
-                            let is_auth_expired = e.contains("会话已失效")
-                                || e.contains("401")
-                                || e.contains("未登录");
+                            let is_auth_expired =
+                                worktime::client::is_devops_auth_expired_error(&e);
                             if is_auth_expired {
-                                sc.clear_authenticated_user().await;
+                                let _ = sc
+                                    .handle_devops_session_expired(Some(&handle), &e)
+                                    .await;
                                 was_logged_in = false;
                                 last_ping_at = None;
                                 sidecar::emit_app_log(
                                     &handle,
                                     format!(
-                                        "⚠️ [后台保活 #{seq}] 会话已失效，已自动暂停保活直到重新登录: {e}"
+                                        "⚠️ [后台保活 #{seq}] 会话已失效，已自动退出登录并暂停保活: {e}"
                                     ),
                                 );
                             } else {

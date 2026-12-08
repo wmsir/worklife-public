@@ -9,7 +9,8 @@ use crate::settings::{load_settings_sync, save_settings_sync, CookieRec};
 use crate::sidecar::{emit_app_log, Sidecar};
 use crate::worktime::api_config::{load_api_config_sync, probe_url, ApiConfig, ProbeResult};
 use crate::worktime::client::{
-    cookie_domain_matches, cookie_list_fingerprint, merge_cookies_in_place,
+    cookie_domain_matches, cookie_list_fingerprint, is_devops_auth_expired_error,
+    merge_cookies_in_place,
 };
 
 static LOGIN_WATCH_GEN: AtomicU64 = AtomicU64::new(0);
@@ -207,6 +208,10 @@ async fn apply_cookies_and_whoami(
     cookies: Vec<CookieRec>,
 ) -> Result<Value, String> {
     let state = app.state::<Sidecar>();
+    state.ensure_initialized(app).await?;
+    // Pre-validate cookies before mutating active session state so pasting an invalid/expired
+    // cookie fails cleanly without wiping an active session or firing a spurious logout event.
+    state.probe_cookies_user_only(&cookies).await?;
     state
         .call(
             app,
@@ -605,6 +610,25 @@ pub async fn auto_login(app: AppHandle) -> Result<Value, String> {
         );
     }
 
+    let state = app.state::<Sidecar>();
+    state.ensure_initialized(&app).await?;
+    if let Err(err) = state.probe_cookies_user_only(&cookies).await {
+        if is_devops_auth_expired_error(&err) {
+            if let Ok(mut cfg) = load_settings_sync(&app) {
+                if !cfg.cookies.is_empty() || cfg.last_user.is_some() {
+                    cfg.cookies.clear();
+                    cfg.last_user = None;
+                    let _ = save_settings_sync(&app, &cfg);
+                }
+            }
+            state.set_cookies(Vec::new()).await;
+            return Err(format!(
+                "缓存的 DevOps 登录凭据已失效（{err}），已自动清理旧凭据，请重新「网页/扫码登录」或粘贴最新 Cookie"
+            ));
+        }
+        return Err(err);
+    }
+
     apply_cookies_and_whoami(&app, cookies).await
 }
 
@@ -619,7 +643,14 @@ pub async fn whoami(app: AppHandle) -> Result<Value, String> {
         if cookies.is_empty() {
             return Err("未登录：请先登录 DevOps".to_string());
         }
-        state.probe_cookies_user_only(&cookies).await?;
+        if let Err(err) = state.probe_cookies_user_only(&cookies).await {
+            if is_devops_auth_expired_error(&err) {
+                state
+                    .handle_devops_session_expired(Some(&app), &err)
+                    .await;
+            }
+            return Err(err);
+        }
     }
     let info = state
         .call(

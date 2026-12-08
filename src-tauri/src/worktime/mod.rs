@@ -1676,4 +1676,169 @@ mod tests {
             srv.await.unwrap();
         });
     }
+
+    #[test]
+    fn test_devops_auth_expiry_classifiers() {
+        use super::client::{
+            detect_json_auth_expired, is_devops_auth_expired_error, looks_like_html_login_page,
+        };
+
+        assert!(looks_like_html_login_page(
+            "<!DOCTYPE html><html><head><title>SSO Login</title></head><body>请扫码登录</body></html>"
+        ));
+        assert!(!looks_like_html_login_page(r#"{"code":200,"data":{"userErp":"123"}}"#));
+        assert!(!looks_like_html_login_page("<html><body>normal report snippet</body></html>"));
+
+        assert!(detect_json_auth_expired(&json!({"code": 200, "msg": "ok"})).is_none());
+        assert!(detect_json_auth_expired(&json!({"code": 0, "data": []})).is_none());
+        assert!(detect_json_auth_expired(&json!({"code": 500, "msg": "参数校验失败"})).is_none());
+        assert!(detect_json_auth_expired(&json!({"code": 401, "msg": "Unauthorized"})).is_some());
+        assert!(detect_json_auth_expired(&json!({"code": 40100, "msg": "token已过期，请重新登录"})).is_some());
+        assert!(detect_json_auth_expired(&json!({"success": false, "message": "登录已失效"})).is_some());
+
+        assert!(is_devops_auth_expired_error("HTTP 状态码 401: Unauthorized"));
+        assert!(is_devops_auth_expired_error("保活接口返回异常状态: code=401, msg=token已失效"));
+        assert!(is_devops_auth_expired_error("会话已失效：重定向至登录页 (HTTP 302)"));
+        assert!(!is_devops_auth_expired_error(
+            "HTTP 状态码 401（代码库 Coding/WebAPI 会话未授权或已过期，DevOps 主会话仍有效；请点击「同步代码库授权」）"
+        ));
+        assert!(!is_devops_auth_expired_error(
+            "GET http://9.0.16.159:8880/devops-api/arch/api/v1/user/info 请求失败: error sending request for url"
+        ));
+        assert!(!is_devops_auth_expired_error("未登录：请先登录 DevOps"));
+    }
+
+    #[test]
+    fn test_devops_session_auto_invalidates_on_401_json_and_html_login() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+
+            let srv = tokio::spawn(async move {
+                // Scenarios:
+                // 1. /user/info -> HTTP 401
+                // 2. /user/info -> HTTP 200 {"code": 401, "msg": "token已失效"}
+                // 3. /user/info -> HTTP 200 HTML login page
+                // 4. WebAPI /compare/... -> 401, /codingRoot/ -> 401, /mergeRequests -> 401, /user/info -> 200 valid user (main session preserved!)
+                let mut user_info_seq = 0usize;
+                for _ in 0..7 {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break None;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(pos + 4);
+                        }
+                    };
+                    let Some(hend) = header_end else { continue };
+                    let hdr = String::from_utf8_lossy(&buf[..hend]).to_string();
+                    let req_line = hdr.lines().next().unwrap_or("").trim().to_string();
+
+                    let resp = if req_line.contains("/user/info") {
+                        user_info_seq += 1;
+                        match user_info_seq {
+                            1 => "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                            2 => {
+                                let body = r#"{"code":401,"msg":"token已失效"}"#;
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                )
+                            }
+                            3 => {
+                                let body = "<!DOCTYPE html><html><head><title>Login</title></head><body>请登录 DevOps</body></html>";
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                )
+                            }
+                            _ => {
+                                let body = r#"{"code":200,"data":{"userErp":"1001","name":"王孟"}}"#;
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                )
+                            }
+                        }
+                    } else {
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    };
+
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                }
+            });
+
+            let make_logged_in = |host: &str| {
+                let eng = WorktimeEngine::with_host_and_cookies(
+                    host,
+                    26,
+                    vec![CookieRec {
+                        name: "SESSION".into(),
+                        value: "sess_1".into(),
+                        domain: "127.0.0.1".into(),
+                        path: "/".into(),
+                    }],
+                );
+                if let Ok(mut st) = eng.state.try_write() {
+                    st.current_user = Some(json!({"userErp": "1001", "name": "王孟"}));
+                }
+                eng
+            };
+
+            // 1. HTTP 401 invalidates DevOps session
+            let eng1 = make_logged_in(&addr.to_string());
+            assert!(eng1.is_authenticated().await);
+            let err1 = hours::keep_alive_ping(&eng1, None).await.unwrap_err();
+            assert!(err1.contains("401"));
+            assert!(!eng1.is_authenticated().await);
+            assert!(!eng1.has_cookies().await);
+
+            // 2. HTTP 200 JSON code=401 invalidates DevOps session
+            let eng2 = make_logged_in(&addr.to_string());
+            assert!(eng2.is_authenticated().await);
+            let err2 = hours::keep_alive_ping(&eng2, None).await.unwrap_err();
+            assert!(err2.contains("会话已失效"));
+            assert!(!eng2.is_authenticated().await);
+            assert!(!eng2.has_cookies().await);
+
+            // 3. HTTP 200 HTML login page invalidates DevOps session
+            let eng3 = make_logged_in(&addr.to_string());
+            assert!(eng3.is_authenticated().await);
+            let err3 = hours::keep_alive_ping(&eng3, None).await.unwrap_err();
+            assert!(err3.contains("登录页面"));
+            assert!(!eng3.is_authenticated().await);
+            assert!(!eng3.has_cookies().await);
+
+            // 4. WebAPI 401 while /user/info is still valid preserves DevOps main session
+            let eng4 = make_logged_in(&addr.to_string());
+            assert!(eng4.is_authenticated().await);
+            let err4 = git_mr::get_branch_diff(&eng4, None, "NOAT/repo", "DEV", "UAT")
+                .await
+                .unwrap_err();
+            assert!(err4.contains("DevOps 主会话仍有效"));
+            assert!(eng4.is_authenticated().await);
+            assert!(eng4.has_cookies().await);
+
+            srv.await.unwrap();
+        });
+    }
 }

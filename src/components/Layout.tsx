@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
+  AlertTriangle,
   Award,
   BellRing,
   BookOpen,
@@ -106,7 +107,10 @@ export function Layout() {
     tasks,
     notes,
     user,
+    sessionExpiredNotice,
+    devopsLoginRequestSeq,
     setUser,
+    clearSessionExpiredNotice,
     refreshAll,
     refreshSettings,
     lastUpdated,
@@ -121,7 +125,10 @@ export function Layout() {
       tasks: s.tasks,
       notes: s.notes,
       user: s.user,
+      sessionExpiredNotice: s.sessionExpiredNotice,
+      devopsLoginRequestSeq: s.devopsLoginRequestSeq,
       setUser: s.setUser,
+      clearSessionExpiredNotice: s.clearSessionExpiredNotice,
       refreshAll: s.refreshAll,
       refreshSettings: s.refreshSettings,
       lastUpdated: s.lastUpdated,
@@ -158,6 +165,7 @@ export function Layout() {
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
   );
   const manualAuthToastLockRef = useRef<number>(0);
+  const lastLoginReqSeqRef = useRef<number>(devopsLoginRequestSeq);
   const prevWinWidthRef = useRef<number>(
     typeof window !== "undefined" ? window.innerWidth : 1360,
   );
@@ -204,7 +212,7 @@ export function Layout() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  const handleOpenLogin = async (force = false) => {
+  const handleOpenLogin = useCallback(async (force = false) => {
     setAuthBusy(true);
     try {
       const res = await api.openLoginWindow(force);
@@ -228,7 +236,7 @@ export function Layout() {
     } finally {
       setAuthBusy(false);
     }
-  };
+  }, []);
 
   const handleCancelLogin = async () => {
     setAuthBusy(true);
@@ -368,6 +376,7 @@ export function Layout() {
     try {
       await api.logout();
       setUser(null);
+      clearSessionExpiredNotice();
       await refreshSettings();
       setLoginPending(false);
       toast.success("已退出 DevOps 登录");
@@ -377,6 +386,13 @@ export function Layout() {
       setAuthBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (devopsLoginRequestSeq > lastLoginReqSeqRef.current) {
+      lastLoginReqSeqRef.current = devopsLoginRequestSeq;
+      void handleOpenLogin(false);
+    }
+  }, [devopsLoginRequestSeq, handleOpenLogin]);
 
   useEffect(() => {
     const closeMenu = () => setCtxMenu(null);
@@ -935,6 +951,94 @@ export function Layout() {
                   </Link>
                 )}
             </div>
+          ) : sessionExpiredNotice ? (
+            <div className="rounded-xl border border-rose-200 bg-rose-50/85 p-2.5 text-xs">
+              <div className="flex items-center justify-between gap-1.5 font-medium text-rose-800">
+                <span className="inline-flex min-w-0 items-center gap-1">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600" aria-hidden="true" />
+                  <span className="truncate">登录已失效</span>
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">
+                    {loginPending ? "扫码等待中" : "已退出"}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="关闭失效提示"
+                    title="忽略提示并切换离线模式"
+                    onClick={clearSessionExpiredNotice}
+                    className="rounded p-0.5 text-rose-400 hover:bg-rose-100 hover:text-rose-700"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-rose-700">
+                {loginPending
+                  ? "登录窗口已打开：扫码/账号登录成功后将自动恢复在线连接并关闭窗口。"
+                  : `${sessionExpiredNotice.userName ? `${sessionExpiredNotice.userName} 的` : ""} DevOps 凭据/Token 已失效，已自动退出并暂停保活，请重新登录。`}
+              </p>
+              {!loginPending && sessionExpiredNotice.reason && (
+                <p
+                  className="mt-0.5 truncate text-[10px] text-rose-500"
+                  title={sessionExpiredNotice.reason}
+                >
+                  原因：{sessionExpiredNotice.reason}
+                </p>
+              )}
+
+              {loginPending ? (
+                <div className="mt-2 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={handleCaptureLogin}
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2 py-1.5 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    {authBusy ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <LogIn className="h-3 w-3" />
+                    )}
+                    <span>完成登录</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={handleCancelLogin}
+                    title="关闭已打开的 DevOps 登录弹窗"
+                    className="rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-[11px] text-gray-600 hover:bg-gray-100 disabled:opacity-60"
+                  >
+                    关闭窗口
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-2 grid grid-cols-1 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => void handleOpenLogin(false)}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-rose-700 disabled:opacity-60"
+                  >
+                    {authBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <LogIn className="h-3.5 w-3.5" />
+                    )}
+                    <span>{authBusy ? "探测内网连通..." : "重新登录（网页/扫码）"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => setCookieModalOpen(true)}
+                    className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+                  >
+                    <ClipboardPaste className="h-3 w-3 text-rose-600" />
+                    <span>粘贴最新 Cookie</span>
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs">
               <div className="flex items-center justify-between font-medium text-slate-700">
@@ -1272,6 +1376,61 @@ export function Layout() {
           </div>
           </div>
         </header>
+
+        {/* DevOps Token / 会话失效全局提醒条（即使侧边栏折叠也清晰可见） */}
+        {!user && sessionExpiredNotice && !loginPending && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50/95 px-4 py-2 text-xs text-rose-800">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+              <span className="truncate font-medium">
+                {sessionExpiredNotice.userName
+                  ? `${sessionExpiredNotice.userName} 的 DevOps 登录凭据已失效，已自动退出登录`
+                  : "DevOps 登录凭据/Token 已失效，已自动退出登录"}
+              </span>
+              {sessionExpiredNotice.reason && (
+                <span
+                  className="hidden truncate text-[11px] text-rose-600 @[760px]:inline"
+                  title={sessionExpiredNotice.reason}
+                >
+                  （{sessionExpiredNotice.reason}）
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => void handleOpenLogin(false)}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-rose-700 disabled:opacity-60"
+              >
+                {authBusy ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <LogIn className="h-3 w-3" />
+                )}
+                <span>立即重新登录</span>
+              </button>
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => setCookieModalOpen(true)}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-700 transition-colors hover:bg-rose-50 disabled:opacity-60"
+              >
+                <ClipboardPaste className="h-3 w-3" />
+                <span>粘贴 Cookie</span>
+              </button>
+              <button
+                type="button"
+                aria-label="关闭登录失效提醒"
+                title="关闭提醒"
+                onClick={clearSessionExpiredNotice}
+                className="rounded-lg p-1 text-rose-400 transition-colors hover:bg-rose-100 hover:text-rose-700"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 主内容区 */}
         <main className="min-h-0 flex-1 overflow-y-auto p-4 @[900px]:p-5">

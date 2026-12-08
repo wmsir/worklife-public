@@ -874,3 +874,10 @@ export interface AttendanceMissAlertEvent {
   dates: string[];
   message: string;
 }
+
+export interface DevopsSessionExpiredEvent {
+  reason: string;
+  message: string;
+  userName?: string;
+  expiredAt: string;
+}
