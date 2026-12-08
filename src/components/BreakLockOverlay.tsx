@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Coffee, Eye, Lock, ShieldAlert, Unlock } from "lucide-react";
+import {
+  Calculator,
+  CheckCircle2,
+  Clock,
+  Coffee,
+  Eye,
+  Lock,
+  ShieldAlert,
+  Unlock,
+} from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../lib/api";
+import { formatStrictPolicySummary } from "../lib/breakSchedule";
 import { useFocusStore } from "../store/runtimeStore";
 
 const HEALTH_TIPS = [
@@ -41,26 +51,69 @@ function playBreakChime(kind: "start" | "done") {
   }
 }
 
+interface MathChallenge {
+  a: number;
+  b: number;
+  op: "+" | "-";
+  answer: number;
+}
+
+function makeMathChallenge(): MathChallenge {
+  const isAdd = Math.random() >= 0.4;
+  if (isAdd) {
+    const a = Math.floor(Math.random() * 38) + 12;
+    const b = Math.floor(Math.random() * 38) + 11;
+    return { a, b, op: "+", answer: a + b };
+  }
+  const a = Math.floor(Math.random() * 45) + 35;
+  const b = Math.floor(Math.random() * 25) + 11;
+  return { a, b, op: "-", answer: a - b };
+}
+
 export function BreakLockOverlay() {
+  const breakActive = useFocusStore((s) => s.breakActive);
+  if (!breakActive) return null;
+  return <BreakLockScreen />;
+}
+
+function BreakLockScreen() {
   const {
-    breakActive,
     breakSecondsLeft,
     breakTotalSeconds,
     breakStrictMode,
+    strictUnlockMode,
+    strictHoldSeconds,
+    strictBlockEsc,
+    strictAllowSnooze,
+    maxSnoozePerDay,
+    snoozeMinutes,
+    soundEnabled,
+    autoExitOnFinish,
+    customBreakMessage,
     breakLockEnabled,
     breakCompletedToday,
+    breakSnoozedToday,
     breakReminderMins,
     tickBreak,
     finishBreak,
     snoozeBreak,
   } = useFocusStore(
     useShallow((s) => ({
-      breakActive: s.breakActive,
       breakSecondsLeft: s.breakSecondsLeft,
       breakTotalSeconds: s.breakTotalSeconds,
       breakStrictMode: s.breakStrictMode,
+      strictUnlockMode: s.strictUnlockMode,
+      strictHoldSeconds: s.strictHoldSeconds,
+      strictBlockEsc: s.strictBlockEsc,
+      strictAllowSnooze: s.strictAllowSnooze,
+      maxSnoozePerDay: s.maxSnoozePerDay,
+      snoozeMinutes: s.snoozeMinutes,
+      soundEnabled: s.soundEnabled,
+      autoExitOnFinish: s.autoExitOnFinish,
+      customBreakMessage: s.customBreakMessage,
       breakLockEnabled: s.breakLockEnabled,
       breakCompletedToday: s.breakCompletedToday,
+      breakSnoozedToday: s.breakSnoozedToday,
       breakReminderMins: s.breakReminderMins,
       tickBreak: s.tickBreak,
       finishBreak: s.finishBreak,
@@ -72,8 +125,14 @@ export function BreakLockOverlay() {
     new Date().toLocaleTimeString("zh-CN", { hour12: false }),
   );
   const [holdPct, setHoldPct] = useState(0);
+  const [holdRemainSec, setHoldRemainSec] = useState(strictHoldSeconds);
+  const [mathOpen, setMathOpen] = useState(false);
+  const [mathChallenge, setMathChallenge] = useState<MathChallenge | null>(null);
+  const [mathAnswerInput, setMathAnswerInput] = useState("");
+  const [mathError, setMathError] = useState("");
   const holdTimerRef = useRef<number | null>(null);
   const holdStartRef = useRef<number>(0);
+  const autoExitTimerRef = useRef<number | null>(null);
 
   const stopHoldUnlock = () => {
     if (holdTimerRef.current !== null) {
@@ -81,42 +140,56 @@ export function BreakLockOverlay() {
       holdTimerRef.current = null;
     }
     setHoldPct(0);
+    setHoldRemainSec(strictHoldSeconds);
   };
 
   useEffect(() => {
-    if (!breakActive) {
-      return;
-    }
-
     if (breakLockEnabled) {
       api.enterBreakLockWindow().catch(() => {});
     }
-    playBreakChime("start");
+    if (soundEnabled) {
+      playBreakChime("start");
+    }
 
     const tickId = window.setInterval(() => {
       setClockStr(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
       const finished = tickBreak();
       if (finished) {
-        playBreakChime("done");
+        const st = useFocusStore.getState();
+        if (st.soundEnabled) {
+          playBreakChime("done");
+        }
+        if (st.autoExitOnFinish) {
+          autoExitTimerRef.current = window.setTimeout(() => {
+            useFocusStore.getState().finishBreak(true);
+            toast.success("休息结束，已自动恢复工作并重新计时");
+          }, 800);
+        }
       }
     }, 1000);
 
     return () => {
       window.clearInterval(tickId);
-      stopHoldUnlock();
+      if (holdTimerRef.current !== null) {
+        window.clearInterval(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      if (autoExitTimerRef.current !== null) {
+        window.clearTimeout(autoExitTimerRef.current);
+        autoExitTimerRef.current = null;
+      }
       api.exitBreakLockWindow().catch(() => {});
     };
-  }, [breakActive, breakLockEnabled, tickBreak]);
+  }, [breakLockEnabled, soundEnabled, tickBreak]);
 
   useEffect(() => {
-    if (!breakActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (breakSecondsLeft > 0 && breakStrictMode) {
+        if (breakSecondsLeft <= 0) {
+          finishBreak(true);
+        } else if (breakStrictMode && strictBlockEsc) {
           e.preventDefault();
           e.stopPropagation();
-        } else if (breakSecondsLeft <= 0) {
-          finishBreak(true);
         } else {
           finishBreak(false);
         }
@@ -124,9 +197,7 @@ export function BreakLockOverlay() {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [breakActive, breakSecondsLeft, breakStrictMode, finishBreak]);
-
-  if (!breakActive) return null;
+  }, [breakSecondsLeft, breakStrictMode, strictBlockEsc, finishBreak]);
 
   const isFinished = breakSecondsLeft <= 0;
   const total = Math.max(1, breakTotalSeconds);
@@ -134,26 +205,68 @@ export function BreakLockOverlay() {
   const progress = Math.min(1, elapsed / total);
   const mins = String(Math.floor(breakSecondsLeft / 60)).padStart(2, "0");
   const secs = String(breakSecondsLeft % 60).padStart(2, "0");
-  const tip = HEALTH_TIPS[Math.floor(elapsed / 20) % HEALTH_TIPS.length];
+  const tip =
+    customBreakMessage.trim() || HEALTH_TIPS[Math.floor(elapsed / 20) % HEALTH_TIPS.length];
 
   const radius = 104;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - progress);
 
+  const safeHoldSeconds = Math.max(1, Math.min(30, strictHoldSeconds));
+  const holdDurationMs = safeHoldSeconds * 1000;
+  const canSnoozeByQuota = maxSnoozePerDay === 0 || breakSnoozedToday < maxSnoozePerDay;
+  const remainingSnoozeQuota =
+    maxSnoozePerDay > 0 ? Math.max(0, maxSnoozePerDay - breakSnoozedToday) : null;
+  const showSnoozeBtn = (!breakStrictMode || strictAllowSnooze) && canSnoozeByQuota;
+
   const startHoldUnlock = () => {
     if (holdTimerRef.current !== null) return;
     holdStartRef.current = Date.now();
     setHoldPct(2);
+    setHoldRemainSec(safeHoldSeconds);
     holdTimerRef.current = window.setInterval(() => {
       const elapsedMs = Date.now() - holdStartRef.current;
-      const pct = Math.min(100, Math.round((elapsedMs / 3000) * 100));
+      const pct = Math.min(100, Math.round((elapsedMs / holdDurationMs) * 100));
+      const rem = Math.max(0, Math.ceil((holdDurationMs - elapsedMs) / 1000));
       setHoldPct(pct);
-      if (elapsedMs >= 3000) {
+      setHoldRemainSec(rem);
+      if (elapsedMs >= holdDurationMs) {
         stopHoldUnlock();
         finishBreak(false);
-        toast.info("已紧急跳过本次休息，计时器已重置");
+        toast.info("已紧急跳过本次休息，工作计时器已重置");
       }
     }, 40);
+  };
+
+  const handleOpenMathUnlock = () => {
+    setMathChallenge(makeMathChallenge());
+    setMathAnswerInput("");
+    setMathError("");
+    setMathOpen(true);
+  };
+
+  const handleSubmitMathUnlock = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mathChallenge) return;
+    const parsed = Number.parseInt(mathAnswerInput.trim(), 10);
+    if (parsed === mathChallenge.answer) {
+      setMathOpen(false);
+      finishBreak(false);
+      toast.info("算术验证通过，已跳过本次休息并重置计时");
+    } else {
+      setMathError("结果不正确，已刷新题目，请重新计算");
+      setMathChallenge(makeMathChallenge());
+      setMathAnswerInput("");
+    }
+  };
+
+  const handleSnoozeClick = () => {
+    const ok = snoozeBreak(snoozeMinutes, true);
+    if (ok) {
+      toast.info(`已推迟 ${snoozeMinutes} 分钟后再次提醒休息`);
+    } else {
+      toast.warning(`今日推迟次数已达上限（${maxSnoozePerDay} 次），请完成本次休息`);
+    }
   };
 
   const handleLockOs = async () => {
@@ -163,6 +276,12 @@ export function BreakLockOverlay() {
       toast.error(`系统锁屏失败: ${String(err)}`);
     }
   };
+
+  const policySummary = formatStrictPolicySummary({
+    breakStrictMode,
+    strictUnlockMode,
+    strictHoldSeconds: safeHoldSeconds,
+  });
 
   return (
     <div
@@ -176,14 +295,20 @@ export function BreakLockOverlay() {
         <div className="inline-flex items-center gap-2 rounded-full border border-teal-400/30 bg-teal-500/15 px-4 py-1.5 text-xs font-medium text-teal-200">
           <Eye className="h-4 w-4 text-teal-300" />
           <span>
-            强制定时休息护眼锁屏（周期：每 {breakReminderMins || 45} 分钟）
+            定时休息护眼锁屏 · 每 {breakReminderMins || 45} 分钟 · {policySummary}
           </span>
         </div>
 
-        <div className="flex items-center gap-4 text-xs text-slate-300">
+        <div className="flex items-center gap-3 text-xs text-slate-300">
           <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1">
             今日已完成休息 <strong className="text-emerald-300">{breakCompletedToday}</strong> 次
           </span>
+          {maxSnoozePerDay > 0 && (
+            <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1">
+              今日已推迟 <strong className="text-amber-300">{breakSnoozedToday}</strong>/
+              {maxSnoozePerDay} 次
+            </span>
+          )}
           <span className="lw-nums font-mono text-sm font-semibold text-slate-200">
             {clockStr}
           </span>
@@ -243,6 +368,48 @@ export function BreakLockOverlay() {
           <Coffee className="mr-1.5 inline h-4 w-4 text-teal-300" />
           {tip}
         </p>
+
+        {/* 算术验证紧急解锁弹窗面板 */}
+        {!isFinished && mathOpen && mathChallenge && (
+          <form
+            onSubmit={handleSubmitMathUnlock}
+            className="mt-4 w-full max-w-sm rounded-2xl border border-rose-400/35 bg-slate-900/90 p-4 text-left shadow-2xl"
+          >
+            <div className="flex items-center justify-between text-xs font-semibold text-rose-200">
+              <span className="inline-flex items-center gap-1.5">
+                <Calculator className="h-3.5 w-3.5 text-rose-300" />
+                <span>算术验证紧急解锁</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setMathOpen(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                取消
+              </button>
+            </div>
+            <div className="mt-2.5 flex items-center gap-2">
+              <span className="lw-nums rounded-xl bg-white/10 px-3 py-2 font-mono text-base font-bold text-white">
+                {mathChallenge.a} {mathChallenge.op} {mathChallenge.b} = ?
+              </span>
+              <input
+                type="number"
+                autoFocus
+                value={mathAnswerInput}
+                onChange={(e) => setMathAnswerInput(e.target.value)}
+                placeholder="答案"
+                className="w-24 rounded-xl border border-white/20 bg-slate-950 px-3 py-2 font-mono text-sm text-white focus:border-rose-400 focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-xl bg-rose-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-400"
+              >
+                确认
+              </button>
+            </div>
+            {mathError && <p className="mt-2 text-[11px] text-rose-300">{mathError}</p>}
+          </form>
+        )}
       </div>
 
       {/* 底部操作区 */}
@@ -254,7 +421,11 @@ export function BreakLockOverlay() {
             className="inline-flex items-center gap-2 rounded-2xl bg-emerald-500 px-8 py-3.5 text-sm font-semibold text-slate-950 shadow-lg transition hover:bg-emerald-400"
           >
             <Unlock className="h-4 w-4" />
-            <span>结束休息，恢复工作（重新计时）</span>
+            <span>
+              {autoExitOnFinish
+                ? "休息完成，即将自动恢复工作（点击立即退出）"
+                : "结束休息，恢复工作（重新计时）"}
+            </span>
           </button>
         ) : (
           <>
@@ -267,49 +438,67 @@ export function BreakLockOverlay() {
               <span>锁定 Windows 电脑</span>
             </button>
 
-            {breakStrictMode ? (
+            {showSnoozeBtn && (
               <button
                 type="button"
-                onPointerDown={startHoldUnlock}
-                onPointerUp={stopHoldUnlock}
-                onPointerLeave={stopHoldUnlock}
-                onPointerCancel={stopHoldUnlock}
-                className="relative overflow-hidden rounded-2xl border border-rose-400/35 bg-rose-500/15 px-6 py-2.5 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25"
-                title="严格模式下需持续按住 3 秒才能紧急退出"
+                onClick={handleSnoozeClick}
+                className="inline-flex items-center gap-1.5 rounded-2xl border border-amber-400/35 bg-amber-500/15 px-5 py-2.5 text-xs font-medium text-amber-200 transition hover:bg-amber-500/25"
               >
-                <span
-                  className="absolute inset-y-0 left-0 bg-rose-500/45 transition-[width] duration-75"
-                  style={{ width: `${holdPct}%` }}
-                />
-                <span className="relative inline-flex items-center gap-1.5">
-                  <ShieldAlert className="h-3.5 w-3.5 text-rose-300" />
-                  <span>
-                    {holdPct > 0
-                      ? `正在解锁 (${holdPct}%)…`
-                      : "紧急有事？长按 3 秒解锁"}
-                  </span>
+                <Clock className="h-3.5 w-3.5 text-amber-300" />
+                <span>
+                  推迟 {snoozeMinutes} 分钟
+                  {remainingSnoozeQuota !== null ? `（剩 ${remainingSnoozeQuota} 次）` : ""}
                 </span>
               </button>
+            )}
+
+            {breakStrictMode ? (
+              strictUnlockMode === "none" ? (
+                <div className="inline-flex items-center gap-1.5 rounded-2xl border border-teal-400/30 bg-teal-500/10 px-5 py-2.5 text-xs font-medium text-teal-200">
+                  <ShieldAlert className="h-3.5 w-3.5 text-teal-300" />
+                  <span>纯强制护眼模式 · 倒计时结束前不可跳过</span>
+                </div>
+              ) : strictUnlockMode === "math" ? (
+                <button
+                  type="button"
+                  onClick={handleOpenMathUnlock}
+                  className="inline-flex items-center gap-1.5 rounded-2xl border border-rose-400/35 bg-rose-500/15 px-6 py-2.5 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25"
+                >
+                  <Calculator className="h-3.5 w-3.5 text-rose-300" />
+                  <span>紧急有事？算术验证解锁</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onPointerDown={startHoldUnlock}
+                  onPointerUp={stopHoldUnlock}
+                  onPointerLeave={stopHoldUnlock}
+                  onPointerCancel={stopHoldUnlock}
+                  className="relative overflow-hidden rounded-2xl border border-rose-400/35 bg-rose-500/15 px-6 py-2.5 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25"
+                  title={`强制模式下需持续按住 ${safeHoldSeconds} 秒才能紧急跳过`}
+                >
+                  <span
+                    className="absolute inset-y-0 left-0 bg-rose-500/45 transition-[width] duration-75"
+                    style={{ width: `${holdPct}%` }}
+                  />
+                  <span className="relative inline-flex items-center gap-1.5">
+                    <ShieldAlert className="h-3.5 w-3.5 text-rose-300" />
+                    <span>
+                      {holdPct > 0
+                        ? `正在解锁 (${holdRemainSec}s · ${holdPct}%)…`
+                        : `紧急有事？长按 ${safeHoldSeconds} 秒解锁`}
+                    </span>
+                  </span>
+                </button>
+              )
             ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    snoozeBreak(5);
-                    toast.info("已推迟 5 分钟后再次提醒休息");
-                  }}
-                  className="rounded-2xl border border-amber-400/35 bg-amber-500/15 px-5 py-2.5 text-xs font-medium text-amber-200 transition hover:bg-amber-500/25"
-                >
-                  推迟 5 分钟
-                </button>
-                <button
-                  type="button"
-                  onClick={() => finishBreak(false)}
-                  className="rounded-2xl border border-white/15 bg-white/10 px-5 py-2.5 text-xs font-medium text-slate-200 transition hover:bg-white/20"
-                >
-                  提前结束休息
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => finishBreak(false)}
+                className="rounded-2xl border border-white/15 bg-white/10 px-5 py-2.5 text-xs font-medium text-slate-200 transition hover:bg-white/20"
+              >
+                提前结束休息
+              </button>
             )}
           </>
         )}

@@ -1,16 +1,26 @@
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Check,
+  Clock,
   Coffee,
   Lock,
   Pause,
   Play,
   RotateCcw,
   ShieldAlert,
+  SlidersHorizontal,
   Square,
   Timer,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useShallow } from "zustand/react/shallow";
+import {
+  type StrictUnlockMode,
+  evaluateWorkSchedule,
+  formatStrictPolicySummary,
+  formatWorkDaysSummary,
+} from "../lib/breakSchedule";
 import { useAppStore } from "../store/appStore";
 import { useFocusStore } from "../store/runtimeStore";
 
@@ -54,28 +64,74 @@ const FOCUS_PRESETS = [
 ] as const;
 
 export function FocusTimerPill() {
-  const focusTodoId = useFocusStore((s) => s.focusTodoId);
-  const focusTitle = useFocusStore((s) => s.focusTitle);
-  const focusSecondsLeft = useFocusStore((s) => s.focusSecondsLeft);
-  const focusRunning = useFocusStore((s) => s.focusRunning);
-  const breakReminderMins = useFocusStore((s) => s.breakReminderMins);
-  const breakDurationMins = useFocusStore((s) => s.breakDurationMins);
-  const breakLockEnabled = useFocusStore((s) => s.breakLockEnabled);
-  const breakStrictMode = useFocusStore((s) => s.breakStrictMode);
-  const breakNextDueAt = useFocusStore((s) => s.breakNextDueAt);
-  const breakPaused = useFocusStore((s) => s.breakPaused);
-  const breakPausedRemainMs = useFocusStore((s) => s.breakPausedRemainMs);
-  const breakActive = useFocusStore((s) => s.breakActive);
-
-  const startFocus = useFocusStore((s) => s.startFocus);
-  const pauseFocus = useFocusStore((s) => s.pauseFocus);
-  const resumeFocus = useFocusStore((s) => s.resumeFocus);
-  const stopFocus = useFocusStore((s) => s.stopFocus);
-  const tickFocus = useFocusStore((s) => s.tickFocus);
-  const setBreakConfig = useFocusStore((s) => s.setBreakConfig);
-  const toggleBreakPaused = useFocusStore((s) => s.toggleBreakPaused);
-  const resetBreakTimer = useFocusStore((s) => s.resetBreakTimer);
-  const triggerBreakNow = useFocusStore((s) => s.triggerBreakNow);
+  const navigate = useNavigate();
+  const {
+    focusTodoId,
+    focusTitle,
+    focusSecondsLeft,
+    focusRunning,
+    breakReminderMins,
+    breakDurationMins,
+    breakLockEnabled,
+    breakStrictMode,
+    strictUnlockMode,
+    strictHoldSeconds,
+    preWarnSeconds,
+    workScheduleEnabled,
+    workStartTime,
+    workEndTime,
+    lunchBreakEnabled,
+    lunchStartTime,
+    lunchEndTime,
+    workDays,
+    breakNextDueAt,
+    breakPaused,
+    breakPausedRemainMs,
+    breakActive,
+    startFocus,
+    pauseFocus,
+    resumeFocus,
+    stopFocus,
+    tickFocus,
+    setBreakConfig,
+    toggleBreakPaused,
+    resetBreakTimer,
+    triggerBreakNow,
+  } = useFocusStore(
+    useShallow((s) => ({
+      focusTodoId: s.focusTodoId,
+      focusTitle: s.focusTitle,
+      focusSecondsLeft: s.focusSecondsLeft,
+      focusRunning: s.focusRunning,
+      breakReminderMins: s.breakReminderMins,
+      breakDurationMins: s.breakDurationMins,
+      breakLockEnabled: s.breakLockEnabled,
+      breakStrictMode: s.breakStrictMode,
+      strictUnlockMode: s.strictUnlockMode,
+      strictHoldSeconds: s.strictHoldSeconds,
+      preWarnSeconds: s.preWarnSeconds,
+      workScheduleEnabled: s.workScheduleEnabled,
+      workStartTime: s.workStartTime,
+      workEndTime: s.workEndTime,
+      lunchBreakEnabled: s.lunchBreakEnabled,
+      lunchStartTime: s.lunchStartTime,
+      lunchEndTime: s.lunchEndTime,
+      workDays: s.workDays,
+      breakNextDueAt: s.breakNextDueAt,
+      breakPaused: s.breakPaused,
+      breakPausedRemainMs: s.breakPausedRemainMs,
+      breakActive: s.breakActive,
+      startFocus: s.startFocus,
+      pauseFocus: s.pauseFocus,
+      resumeFocus: s.resumeFocus,
+      stopFocus: s.stopFocus,
+      tickFocus: s.tickFocus,
+      setBreakConfig: s.setBreakConfig,
+      toggleBreakPaused: s.toggleBreakPaused,
+      resetBreakTimer: s.resetBreakTimer,
+      triggerBreakNow: s.triggerBreakNow,
+    })),
+  );
   const incrementTodoPomodoro = useAppStore((s) => s.incrementTodoPomodoro);
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -83,6 +139,7 @@ export function FocusTimerPill() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const boxRef = useRef<HTMLDivElement>(null);
   const warnedDueAtRef = useRef<number | null>(null);
+  const wasOutOfScheduleRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -115,7 +172,7 @@ export function FocusTimerPill() {
     return () => window.clearInterval(timer);
   }, [focusRunning, tickFocus, incrementTodoPomodoro]);
 
-  // Break-lock scheduler: 60s pre-warning + auto trigger fullscreen lock (or toast)
+  // Break-lock scheduler: respects configured working hours + lunch break + configurable pre-warning
   useEffect(() => {
     if (breakReminderMins <= 0 || breakPaused || breakActive) return;
 
@@ -124,30 +181,60 @@ export function FocusTimerPill() {
       if (st.breakReminderMins <= 0 || st.breakPaused || st.breakActive) return;
       const now = Date.now();
       setNowMs(now);
+
+      const sched = evaluateWorkSchedule(st, new Date(now));
+      if (!sched.active) {
+        warnedDueAtRef.current = null;
+        wasOutOfScheduleRef.current = true;
+        return;
+      }
+      if (wasOutOfScheduleRef.current) {
+        wasOutOfScheduleRef.current = false;
+        warnedDueAtRef.current = null;
+        st.resetBreakTimer();
+        return;
+      }
+
       const dueAt = st.breakNextDueAt;
       if (!dueAt) return;
       const remainMs = dueAt - now;
+      const preWarnMs = Math.max(0, st.preWarnSeconds) * 1000;
 
       if (
+        preWarnMs > 0 &&
         remainMs > 0 &&
-        remainMs <= 60_000 &&
-        st.breakReminderMins >= 2 &&
+        remainMs <= preWarnMs &&
+        st.breakReminderMins * 60 > st.preWarnSeconds &&
         warnedDueAtRef.current !== dueAt
       ) {
         warnedDueAtRef.current = dueAt;
+        const canSnooze = st.maxSnoozePerDay === 0 || st.breakSnoozedToday < st.maxSnoozePerDay;
+        const warnLabel =
+          st.preWarnSeconds >= 60 && st.preWarnSeconds % 60 === 0
+            ? `${st.preWarnSeconds / 60} 分钟`
+            : `${st.preWarnSeconds} 秒`;
         toast.warning(
           st.breakLockEnabled
-            ? "⏳ 1 分钟后将进入全屏强制休息锁屏，请及时保存当前操作"
-            : "⏳ 再过 1 分钟将提醒休息",
+            ? `⏳ ${warnLabel}后将进入全屏休息锁屏，请及时保存当前操作`
+            : `⏳ 再过 ${warnLabel}将提醒休息`,
           {
             duration: 12000,
-            action: {
-              label: "推迟 5 分钟",
-              onClick: () => {
-                useFocusStore.getState().snoozeBreak(5);
-                toast.info("已顺延 5 分钟后提醒休息");
-              },
-            },
+            ...(canSnooze
+              ? {
+                  action: {
+                    label: `推迟 ${st.snoozeMinutes} 分钟`,
+                    onClick: () => {
+                      const cur = useFocusStore.getState();
+                      const ok = cur.snoozeBreak(cur.snoozeMinutes, true);
+                      if (ok) {
+                        toast.info(`已顺延 ${cur.snoozeMinutes} 分钟后提醒休息`);
+                      } else {
+                        toast.warning(`今日推迟次数已达上限（${cur.maxSnoozePerDay} 次）`);
+                      }
+                    },
+                  },
+                }
+              : {}),
           },
         );
       }
@@ -174,15 +261,35 @@ export function FocusTimerPill() {
     return () => window.clearInterval(timer);
   }, [breakReminderMins, breakPaused, breakActive]);
 
+  const scheduleStatus = evaluateWorkSchedule(
+    {
+      workScheduleEnabled,
+      workStartTime,
+      workEndTime,
+      lunchBreakEnabled,
+      lunchStartTime,
+      lunchEndTime,
+      workDays,
+    },
+    new Date(nowMs),
+  );
+
   const remainMs =
     breakReminderMins <= 0
       ? 0
       : breakPaused
         ? breakPausedRemainMs
-        : Math.max(0, (breakNextDueAt ?? nowMs) - nowMs);
+        : !scheduleStatus.active
+          ? breakReminderMins * 60_000
+          : Math.max(0, (breakNextDueAt ?? nowMs) - nowMs);
   const remainSecs = Math.ceil(remainMs / 1000);
   const remainMinsBadge = Math.max(1, Math.ceil(remainSecs / 60));
-  const isAlmostDue = breakReminderMins > 0 && !breakPaused && remainSecs <= 60;
+  const isAlmostDue =
+    breakReminderMins > 0 &&
+    !breakPaused &&
+    scheduleStatus.active &&
+    preWarnSeconds > 0 &&
+    remainSecs <= preWarnSeconds;
 
   if (focusTitle || focusSecondsLeft > 0) {
     return (
@@ -242,24 +349,34 @@ export function FocusTimerPill() {
         }}
         title={
           breakReminderMins > 0
-            ? `定时${breakLockEnabled ? "强制休息锁屏" : "护眼提醒"}：每 ${breakReminderMins} 分钟（${
-                breakPaused ? "已暂停" : `剩余 ${formatMmSs(remainSecs)}`
-              }），点击管理或立即休息`
+            ? !scheduleStatus.active
+              ? `${scheduleStatus.label}：${scheduleStatus.detail}（点击配置工作时间或立即预览）`
+              : `定时${breakLockEnabled ? "强制休息锁屏" : "护眼提醒"}：每 ${breakReminderMins} 分钟（${
+                  breakPaused ? "已暂停" : `剩余 ${formatMmSs(remainSecs)}`
+                } · ${formatStrictPolicySummary({
+                  breakStrictMode,
+                  strictUnlockMode,
+                  strictHoldSeconds,
+                })}）`
             : "开启专注番茄钟 / 设置定时休息锁屏"
         }
         className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors ${
           breakReminderMins <= 0
             ? "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-            : isAlmostDue
-              ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
-              : breakPaused
-                ? "border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200/70"
-                : "border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/70"
+            : !scheduleStatus.active
+              ? "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+              : isAlmostDue
+                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                : breakPaused
+                  ? "border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200/70"
+                  : "border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/70"
         }`}
       >
         <Timer
           className={`h-3.5 w-3.5 shrink-0 ${
-            breakReminderMins > 0 && !breakPaused ? "text-emerald-600" : "text-rose-500"
+            breakReminderMins > 0 && !breakPaused && scheduleStatus.active
+              ? "text-emerald-600"
+              : "text-slate-400"
           }`}
           aria-hidden="true"
         />
@@ -267,20 +384,26 @@ export function FocusTimerPill() {
         {breakReminderMins > 0 && (
           <span
             className={`lw-nums rounded px-1 py-0 text-[10px] font-semibold ${
-              isAlmostDue
-                ? "bg-amber-200/80 text-amber-900"
-                : breakPaused
-                  ? "bg-slate-200 text-slate-600"
-                  : "bg-emerald-100 text-emerald-700"
+              !scheduleStatus.active
+                ? "bg-slate-200/80 text-slate-600"
+                : isAlmostDue
+                  ? "bg-amber-200/80 text-amber-900"
+                  : breakPaused
+                    ? "bg-slate-200 text-slate-600"
+                    : "bg-emerald-100 text-emerald-700"
             }`}
           >
-            {breakPaused ? "暂停" : `${remainMinsBadge}m`}
+            {!scheduleStatus.active
+              ? scheduleStatus.shortBadge
+              : breakPaused
+                ? "暂停"
+                : `${remainMinsBadge}m`}
           </span>
         )}
       </button>
 
       {menuOpen && (
-        <div className="absolute right-0 z-40 mt-1.5 w-76 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl">
+        <div className="absolute right-0 z-40 mt-1.5 max-h-[82vh] w-84 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl">
           <div className="text-xs font-semibold text-slate-900">快速开启专注计时</div>
           <input
             type="text"
@@ -343,10 +466,22 @@ export function FocusTimerPill() {
             </div>
 
             {breakReminderMins > 0 && (
-              <div className="lw-nums mt-1.5 flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1 text-[11px] text-slate-600">
-                <span>{breakPaused ? "计时已暂停" : "距下次休息锁屏"}</span>
+              <div
+                className={`lw-nums mt-1.5 flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] ${
+                  !scheduleStatus.active
+                    ? "bg-amber-50 text-amber-800"
+                    : "bg-slate-50 text-slate-600"
+                }`}
+              >
+                <span>
+                  {!scheduleStatus.active
+                    ? scheduleStatus.label
+                    : breakPaused
+                      ? "计时已暂停"
+                      : "距下次休息锁屏"}
+                </span>
                 <span className="font-mono font-semibold text-emerald-700">
-                  {formatMmSs(remainSecs)}
+                  {!scheduleStatus.active ? `${workStartTime}~${workEndTime}` : formatMmSs(remainSecs)}
                 </span>
               </div>
             )}
@@ -410,7 +545,81 @@ export function FocusTimerPill() {
               </label>
             </div>
 
-            <div className="mt-2 space-y-1 text-[11px] text-slate-600">
+            {/* 生效工作时间快配 */}
+            <div className="mt-2.5 space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2 text-[11px] text-slate-600">
+              <div className="flex items-center justify-between gap-1">
+                <label className="flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={workScheduleEnabled}
+                    onChange={(e) => setBreakConfig({ workScheduleEnabled: e.target.checked })}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <Clock className="h-3 w-3 text-blue-600" />
+                  <span>仅在工作时间生效</span>
+                </label>
+                <span className="text-[10px] text-slate-400">
+                  {formatWorkDaysSummary(workDays).replace("（周一至周五）", "")}
+                </span>
+              </div>
+              {workScheduleEnabled && (
+                <>
+                  <div className="flex items-center gap-1.5">
+                    <span className="shrink-0 text-[10px] text-slate-500">工作</span>
+                    <input
+                      type="time"
+                      value={workStartTime}
+                      onChange={(e) => {
+                        if (e.target.value) setBreakConfig({ workStartTime: e.target.value });
+                      }}
+                      className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-800"
+                    />
+                    <span className="text-slate-400">~</span>
+                    <input
+                      type="time"
+                      value={workEndTime}
+                      onChange={(e) => {
+                        if (e.target.value) setBreakConfig({ workEndTime: e.target.value });
+                      }}
+                      className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-800"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[10px] text-slate-500">
+                      <input
+                        type="checkbox"
+                        checked={lunchBreakEnabled}
+                        onChange={(e) => setBreakConfig({ lunchBreakEnabled: e.target.checked })}
+                        className="rounded border-slate-300 text-emerald-600"
+                      />
+                      <span>午休</span>
+                    </label>
+                    <input
+                      type="time"
+                      disabled={!lunchBreakEnabled}
+                      value={lunchStartTime}
+                      onChange={(e) => {
+                        if (e.target.value) setBreakConfig({ lunchStartTime: e.target.value });
+                      }}
+                      className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-800 disabled:opacity-50"
+                    />
+                    <span className="text-slate-400">~</span>
+                    <input
+                      type="time"
+                      disabled={!lunchBreakEnabled}
+                      value={lunchEndTime}
+                      onChange={(e) => {
+                        if (e.target.value) setBreakConfig({ lunchEndTime: e.target.value });
+                      }}
+                      className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-800 disabled:opacity-50"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* 强制模式与解锁策略快配 */}
+            <div className="mt-2 space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2 text-[11px] text-slate-600">
               <label className="flex cursor-pointer items-center gap-1.5">
                 <input
                   type="checkbox"
@@ -421,29 +630,85 @@ export function FocusTimerPill() {
                 <Lock className="h-3 w-3 text-teal-600" />
                 <span>到期自动置顶全屏锁屏</span>
               </label>
+
               <label className="flex cursor-pointer items-center gap-1.5">
                 <input
                   type="checkbox"
                   checked={breakStrictMode}
                   onChange={(e) => setBreakConfig({ breakStrictMode: e.target.checked })}
-                  className="rounded border-slate-300 text-emerald-600"
+                  className="rounded border-slate-300 text-rose-600"
                 />
                 <ShieldAlert className="h-3 w-3 text-rose-500" />
-                <span>强制模式（长按 3 秒才可跳过）</span>
+                <span>
+                  {formatStrictPolicySummary({
+                    breakStrictMode,
+                    strictUnlockMode,
+                    strictHoldSeconds,
+                  })}
+                </span>
               </label>
+
+              {breakStrictMode && (
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <select
+                    value={strictUnlockMode}
+                    onChange={(e) =>
+                      setBreakConfig({ strictUnlockMode: e.target.value as StrictUnlockMode })
+                    }
+                    className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-1.5 py-1 text-[11px] text-slate-700 focus:border-rose-400 focus:outline-none"
+                  >
+                    <option value="hold">长按跳过</option>
+                    <option value="math">算术验证跳过</option>
+                    <option value="none">纯强制不可跳过</option>
+                  </select>
+                  {strictUnlockMode === "hold" && (
+                    <label className="flex shrink-0 items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5">
+                      <span className="text-[10px] text-slate-500">长按</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={strictHoldSeconds}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          if (Number.isFinite(val) && val > 0) {
+                            setBreakConfig({ strictHoldSeconds: val });
+                          }
+                        }}
+                        className="w-10 text-right font-mono text-[11px] text-slate-800 focus:outline-none"
+                      />
+                      <span className="text-[10px] text-slate-500">秒</span>
+                    </label>
+                  )}
+                </div>
+              )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                triggerBreakNow();
-              }}
-              className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl bg-teal-600 py-1.5 text-[11px] font-medium text-white transition hover:bg-teal-700"
-            >
-              <Lock className="h-3 w-3" />
-              <span>立即进入休息锁屏（预览）</span>
-            </button>
+            <div className="mt-2.5 flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  triggerBreakNow();
+                }}
+                className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-teal-600 py-1.5 text-[11px] font-medium text-white transition hover:bg-teal-700"
+              >
+                <Lock className="h-3 w-3" />
+                <span>立即预览锁屏</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  navigate("/settings?section=break-lock");
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+                title="前往系统设置配置完整工作时间、星期、预警、推迟配额与解锁策略"
+              >
+                <SlidersHorizontal className="h-3 w-3 text-slate-500" />
+                <span>完整设置</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

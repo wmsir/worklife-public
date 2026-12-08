@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  Calculator,
+  Clock,
   Coffee,
   Download,
   Eye,
@@ -18,12 +20,20 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
+  Volume2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { confirmDialog } from "../components/ConfirmDialog";
 import { WechatPreviewCard } from "../components/WechatPreviewCard";
 import { api, wtCall } from "../lib/api";
+import {
+  type StrictUnlockMode,
+  WEEKDAY_OPTIONS,
+  evaluateWorkSchedule,
+  formatStrictPolicySummary,
+  formatWorkDaysSummary,
+} from "../lib/breakSchedule";
 import type { CookieRec, Settings, WechatConfig } from "../lib/types";
 import { APP_RELEASE_DATE, APP_VERSION } from "../lib/version";
 import {
@@ -43,6 +53,8 @@ function cloneSettings(s: Settings): Settings {
 
 export function SettingsPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const breakLockSectionRef = useRef<HTMLElement | null>(null);
   const { settings, saveSettings, chooseDataRoot, setUser, pushLog } = useAppStore(
     useShallow((s) => ({
       settings: s.settings,
@@ -85,8 +97,27 @@ export function SettingsPage() {
     breakDurationMins,
     breakLockEnabled,
     breakStrictMode,
+    strictUnlockMode,
+    strictHoldSeconds,
+    strictBlockEsc,
+    strictAllowSnooze,
+    maxSnoozePerDay,
+    snoozeMinutes,
+    preWarnSeconds,
+    soundEnabled,
+    autoExitOnFinish,
+    customBreakMessage,
+    workScheduleEnabled,
+    workStartTime,
+    workEndTime,
+    lunchBreakEnabled,
+    lunchStartTime,
+    lunchEndTime,
+    workDays,
     breakCompletedToday,
+    breakSnoozedToday,
     setBreakConfig,
+    resetBreakConfigToDefaults,
     resetBreakTimer,
     triggerBreakNow,
   } = useFocusStore(
@@ -95,8 +126,27 @@ export function SettingsPage() {
       breakDurationMins: s.breakDurationMins,
       breakLockEnabled: s.breakLockEnabled,
       breakStrictMode: s.breakStrictMode,
+      strictUnlockMode: s.strictUnlockMode,
+      strictHoldSeconds: s.strictHoldSeconds,
+      strictBlockEsc: s.strictBlockEsc,
+      strictAllowSnooze: s.strictAllowSnooze,
+      maxSnoozePerDay: s.maxSnoozePerDay,
+      snoozeMinutes: s.snoozeMinutes,
+      preWarnSeconds: s.preWarnSeconds,
+      soundEnabled: s.soundEnabled,
+      autoExitOnFinish: s.autoExitOnFinish,
+      customBreakMessage: s.customBreakMessage,
+      workScheduleEnabled: s.workScheduleEnabled,
+      workStartTime: s.workStartTime,
+      workEndTime: s.workEndTime,
+      lunchBreakEnabled: s.lunchBreakEnabled,
+      lunchStartTime: s.lunchStartTime,
+      lunchEndTime: s.lunchEndTime,
+      workDays: s.workDays,
       breakCompletedToday: s.breakCompletedToday,
+      breakSnoozedToday: s.breakSnoozedToday,
       setBreakConfig: s.setBreakConfig,
+      resetBreakConfigToDefaults: s.resetBreakConfigToDefaults,
       resetBreakTimer: s.resetBreakTimer,
       triggerBreakNow: s.triggerBreakNow,
     })),
@@ -104,6 +154,19 @@ export function SettingsPage() {
 
   const [reminderMinsInput, setReminderMinsInput] = useState(() => String(breakReminderMins));
   const [durationMinsInput, setDurationMinsInput] = useState(() => String(breakDurationMins));
+  const [breakInputs, setBreakInputs] = useState<{
+    holdSecs?: string;
+    snoozeMins?: string;
+    maxSnooze?: string;
+    preWarnSecs?: string;
+    customMsg?: string;
+  }>({});
+
+  const holdSecsInput = breakInputs.holdSecs ?? String(strictHoldSeconds);
+  const snoozeMinsInput = breakInputs.snoozeMins ?? String(snoozeMinutes);
+  const maxSnoozeInput = breakInputs.maxSnooze ?? String(maxSnoozePerDay);
+  const preWarnSecsInput = breakInputs.preWarnSecs ?? String(preWarnSeconds);
+  const customMsgInput = breakInputs.customMsg ?? customBreakMessage;
 
   useEffect(() => {
     setReminderMinsInput(String(breakReminderMins));
@@ -112,6 +175,32 @@ export function SettingsPage() {
   useEffect(() => {
     setDurationMinsInput(String(breakDurationMins));
   }, [breakDurationMins]);
+
+  useEffect(() => {
+    if (location.search.includes("section=break-lock") && breakLockSectionRef.current) {
+      breakLockSectionRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [location.search]);
+
+  const liveWorkSchedule = evaluateWorkSchedule({
+    workScheduleEnabled,
+    workStartTime,
+    workEndTime,
+    lunchBreakEnabled,
+    lunchStartTime,
+    lunchEndTime,
+    workDays,
+  });
+
+  const toggleWorkDay = (day: number) => {
+    const exists = workDays.includes(day);
+    if (exists && workDays.length <= 1) {
+      toast.warning("至少保留 1 个生效星期");
+      return;
+    }
+    const next = exists ? workDays.filter((d) => d !== day) : [...workDays, day].sort((a, b) => a - b);
+    setBreakConfig({ workDays: next });
+  };
 
   useEffect(() => {
     if (!settings) return;
@@ -585,22 +674,59 @@ export function SettingsPage() {
         </div>
       </div>
 
-      {/* 强制定时休息锁屏设置 */}
-      <section className="rounded-2xl border border-teal-200/80 bg-white p-5 shadow-2xs">
+      {/* 强制定时休息与工作时间完整配置 */}
+      <section
+        id="break-lock-section"
+        ref={breakLockSectionRef}
+        className="rounded-2xl border border-teal-200/80 bg-white p-5 shadow-2xs space-y-5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-teal-50 text-teal-600">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-50 text-teal-600">
               <Coffee className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-gray-900">强制定时休息锁屏提醒</h2>
-              <p className="text-[11px] text-gray-500">
-                连续工作到达设定时间后自动弹出置顶全屏休息界面（提前 60 秒气泡预警，即时保存生效）。今日已完成休息{" "}
-                <strong className="text-teal-700">{breakCompletedToday}</strong> 次。
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold text-gray-900">
+                  强制定时休息与工作时间配置
+                </h2>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                    breakReminderMins <= 0
+                      ? "bg-slate-100 text-slate-500"
+                      : liveWorkSchedule.active
+                        ? "bg-emerald-50 text-emerald-700"
+                        : "bg-amber-50 text-amber-700"
+                  }`}
+                >
+                  {breakReminderMins <= 0 ? "已关闭" : liveWorkSchedule.label}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-gray-500">
+                所有规则即时生效并同步至本地配置（`.lifework/break_lock.json`）。今日已完成休息{" "}
+                <strong className="text-teal-700">{breakCompletedToday}</strong> 次
+                {maxSnoozePerDay > 0 ? (
+                  <>
+                    ，已推迟 <strong className="text-amber-700">{breakSnoozedToday}</strong>/
+                    {maxSnoozePerDay} 次
+                  </>
+                ) : null}
+                。
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                resetBreakConfigToDefaults();
+                setBreakInputs({});
+                toast.success("已恢复默认休息与工作时间规则");
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50"
+            >
+              <span>恢复默认</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -622,146 +748,638 @@ export function SettingsPage() {
               className="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-700"
             >
               <Lock className="h-3.5 w-3.5" />
-              <span>立即进入休息锁屏</span>
+              <span>立即预览休息锁屏</span>
             </button>
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <span className="block text-xs font-medium text-gray-700">
-              工作提醒周期（分钟，0=关闭）
-            </span>
-            <div className="mt-1.5 flex items-center gap-2">
-              <input
-                type="number"
-                min={0}
-                max={240}
-                value={reminderMinsInput}
-                onChange={(e) => setReminderMinsInput(e.target.value)}
-                onBlur={() => {
-                  const trimmed = reminderMinsInput.trim();
-                  const val = trimmed === "" ? NaN : Number(trimmed);
-                  if (!Number.isFinite(val)) {
-                    setReminderMinsInput(String(breakReminderMins));
-                    return;
+        {/* 1. 基础计时与预警节奏 */}
+        <div className="space-y-2.5">
+          <div className="text-xs font-semibold text-slate-800">1. 基础计时与预警节奏</div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3">
+              <span className="block text-[11px] font-medium text-gray-700">
+                工作提醒周期（0=关闭，分）
+              </span>
+              <div className="mt-1.5 flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={0}
+                  max={240}
+                  value={reminderMinsInput}
+                  onChange={(e) => setReminderMinsInput(e.target.value)}
+                  onBlur={() => {
+                    const trimmed = reminderMinsInput.trim();
+                    const val = trimmed === "" ? NaN : Number(trimmed);
+                    if (!Number.isFinite(val)) {
+                      setReminderMinsInput(String(breakReminderMins));
+                      return;
+                    }
+                    const clamped = Math.max(0, Math.min(240, Math.round(val)));
+                    setReminderMinsInput(String(clamped));
+                    if (clamped !== breakReminderMins) {
+                      setBreakConfig({ breakReminderMins: clamped });
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                  }}
+                  className="w-16 rounded-lg border border-gray-200 bg-white px-2 py-1 font-mono text-xs text-gray-800 focus:border-teal-500 focus:outline-none"
+                />
+                <div className="flex flex-wrap gap-1">
+                  {[30, 45, 60].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setBreakConfig({ breakReminderMins: m })}
+                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                        breakReminderMins === m
+                          ? "bg-teal-600 text-white"
+                          : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      {m}m
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3">
+              <span className="block text-[11px] font-medium text-gray-700">
+                每次休息时长（1~30 分）
+              </span>
+              <div className="mt-1.5 flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={durationMinsInput}
+                  onChange={(e) => setDurationMinsInput(e.target.value)}
+                  onBlur={() => {
+                    const trimmed = durationMinsInput.trim();
+                    const val = trimmed === "" ? NaN : Number(trimmed);
+                    if (!Number.isFinite(val)) {
+                      setDurationMinsInput(String(breakDurationMins));
+                      return;
+                    }
+                    const clamped = Math.max(1, Math.min(30, Math.round(val)));
+                    setDurationMinsInput(String(clamped));
+                    if (clamped !== breakDurationMins) {
+                      setBreakConfig({ breakDurationMins: clamped });
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                  }}
+                  className="w-16 rounded-lg border border-gray-200 bg-white px-2 py-1 font-mono text-xs text-gray-800 focus:border-teal-500 focus:outline-none"
+                />
+                <div className="flex flex-wrap gap-1">
+                  {[3, 5, 10].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setBreakConfig({ breakDurationMins: m })}
+                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                        breakDurationMins === m
+                          ? "bg-teal-600 text-white"
+                          : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      {m}m
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3">
+              <span className="block text-[11px] font-medium text-gray-700">
+                锁屏前预警时间（0=关闭，秒）
+              </span>
+              <div className="mt-1.5 flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={0}
+                  max={300}
+                  value={preWarnSecsInput}
+                  onChange={(e) =>
+                    setBreakInputs((p) => ({ ...p, preWarnSecs: e.target.value }))
                   }
-                  const clamped = Math.max(0, Math.min(240, Math.round(val)));
-                  setReminderMinsInput(String(clamped));
-                  if (clamped !== breakReminderMins) {
-                    setBreakConfig({ breakReminderMins: clamped });
+                  onBlur={() => {
+                    const val = Number(preWarnSecsInput.trim());
+                    setBreakInputs((p) => ({ ...p, preWarnSecs: undefined }));
+                    if (Number.isFinite(val)) {
+                      setBreakConfig({ preWarnSeconds: Math.max(0, Math.min(300, Math.round(val))) });
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                  }}
+                  className="w-16 rounded-lg border border-gray-200 bg-white px-2 py-1 font-mono text-xs text-gray-800 focus:border-teal-500 focus:outline-none"
+                />
+                <div className="flex flex-wrap gap-1">
+                  {[0, 30, 60, 120].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => {
+                        setBreakInputs((p) => ({ ...p, preWarnSecs: undefined }));
+                        setBreakConfig({ preWarnSeconds: sec });
+                      }}
+                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                        preWarnSeconds === sec
+                          ? "bg-teal-600 text-white"
+                          : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      {sec === 0 ? "关" : `${sec}s`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3">
+              <span className="block text-[11px] font-medium text-gray-700">
+                单次推迟顺延（1~60 分）
+              </span>
+              <div className="mt-1.5 flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={snoozeMinsInput}
+                  onChange={(e) =>
+                    setBreakInputs((p) => ({ ...p, snoozeMins: e.target.value }))
                   }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    (e.currentTarget as HTMLInputElement).blur();
-                  }
-                }}
-                className="w-24 rounded-xl border border-gray-200 px-3 py-1.5 font-mono text-xs text-gray-800 focus:border-teal-500 focus:outline-none"
-              />
-              <div className="flex gap-1">
-                {[30, 45, 60].map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setBreakConfig({ breakReminderMins: m })}
-                    className={`rounded-lg px-2 py-1 text-[11px] font-medium ${
-                      breakReminderMins === m
-                        ? "bg-teal-600 text-white"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                    }`}
-                  >
-                    {m}m
-                  </button>
-                ))}
+                  onBlur={() => {
+                    const val = Number(snoozeMinsInput.trim());
+                    setBreakInputs((p) => ({ ...p, snoozeMins: undefined }));
+                    if (Number.isFinite(val) && val > 0) {
+                      setBreakConfig({ snoozeMinutes: Math.max(1, Math.min(60, Math.round(val))) });
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                  }}
+                  className="w-16 rounded-lg border border-gray-200 bg-white px-2 py-1 font-mono text-xs text-gray-800 focus:border-teal-500 focus:outline-none"
+                />
+                <div className="flex flex-wrap gap-1">
+                  {[3, 5, 10, 15].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => {
+                        setBreakInputs((p) => ({ ...p, snoozeMins: undefined }));
+                        setBreakConfig({ snoozeMinutes: m });
+                      }}
+                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                        snoozeMinutes === m
+                          ? "bg-teal-600 text-white"
+                          : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      {m}m
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
+        </div>
 
-          <div>
-            <span className="block text-xs font-medium text-gray-700">
-              每次休息时长（1~30 分钟）
-            </span>
-            <div className="mt-1.5 flex items-center gap-2">
+        {/* 2. 生效工作时间与免打扰时段 */}
+        <div className="space-y-3 rounded-xl border border-blue-200/70 bg-blue-50/35 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
               <input
-                type="number"
-                min={1}
-                max={30}
-                value={durationMinsInput}
-                onChange={(e) => setDurationMinsInput(e.target.value)}
-                onBlur={() => {
-                  const trimmed = durationMinsInput.trim();
-                  const val = trimmed === "" ? NaN : Number(trimmed);
-                  if (!Number.isFinite(val)) {
-                    setDurationMinsInput(String(breakDurationMins));
-                    return;
-                  }
-                  const clamped = Math.max(1, Math.min(30, Math.round(val)));
-                  setDurationMinsInput(String(clamped));
-                  if (clamped !== breakDurationMins) {
-                    setBreakConfig({ breakDurationMins: clamped });
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    (e.currentTarget as HTMLInputElement).blur();
-                  }
-                }}
-                className="w-24 rounded-xl border border-gray-200 px-3 py-1.5 font-mono text-xs text-gray-800 focus:border-teal-500 focus:outline-none"
+                type="checkbox"
+                checked={workScheduleEnabled}
+                onChange={(e) => setBreakConfig({ workScheduleEnabled: e.target.checked })}
+                className="rounded border-gray-300 text-blue-600"
               />
-              <div className="flex gap-1">
-                {[3, 5, 10].map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setBreakConfig({ breakDurationMins: m })}
-                    className={`rounded-lg px-2 py-1 text-[11px] font-medium ${
-                      breakDurationMins === m
-                        ? "bg-teal-600 text-white"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                    }`}
-                  >
-                    {m}m
-                  </button>
-                ))}
+              <Clock className="h-3.5 w-3.5 text-blue-600" />
+              <span>2. 生效工作时间控制（非工作时段 / 午休 / 周末自动静默不打扰）</span>
+            </label>
+            <span className="text-[11px] text-slate-500">{liveWorkSchedule.detail}</span>
+          </div>
+
+          <div
+            className={`grid grid-cols-1 gap-3 md:grid-cols-2 ${
+              !workScheduleEnabled ? "pointer-events-none opacity-50" : ""
+            }`}
+          >
+            <div className="space-y-2 rounded-xl border border-white bg-white/90 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-medium text-slate-700">
+                <span>每日工作时间段</span>
+                <div className="flex gap-1">
+                  {[
+                    { label: "09:00~17:30", s: "09:00", e: "17:30" },
+                    { label: "09:00~18:00", s: "09:00", e: "18:00" },
+                    { label: "09:30~18:30", s: "09:30", e: "18:30" },
+                  ].map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() =>
+                        setBreakConfig({ workStartTime: p.s, workEndTime: p.e })
+                      }
+                      className={`rounded px-1.5 py-0.5 text-[10px] ${
+                        workStartTime === p.s && workEndTime === p.e
+                          ? "bg-blue-600 text-white"
+                          : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
               </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="time"
+                  value={workStartTime}
+                  onChange={(e) => {
+                    if (e.target.value) setBreakConfig({ workStartTime: e.target.value });
+                  }}
+                  className="flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                />
+                <span className="text-xs text-slate-400">至</span>
+                <input
+                  type="time"
+                  value={workEndTime}
+                  onChange={(e) => {
+                    if (e.target.value) setBreakConfig({ workEndTime: e.target.value });
+                  }}
+                  className="flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+              <p className="text-[10px] text-slate-400">
+                进入上班时间自动开启新一轮计时，超过下班时间自动停止提醒（亦支持跨零点班次）。
+              </p>
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-white bg-white/90 p-3">
+              <label className="flex cursor-pointer items-center justify-between text-[11px] font-medium text-slate-700">
+                <span className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={lunchBreakEnabled}
+                    onChange={(e) => setBreakConfig({ lunchBreakEnabled: e.target.checked })}
+                    className="rounded border-gray-300 text-blue-600"
+                  />
+                  <span>午休免打扰时段</span>
+                </span>
+                <span className="text-[10px] text-slate-400">午休结束后重新计时</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="time"
+                  disabled={!lunchBreakEnabled}
+                  value={lunchStartTime}
+                  onChange={(e) => {
+                    if (e.target.value) setBreakConfig({ lunchStartTime: e.target.value });
+                  }}
+                  className="flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none disabled:opacity-50"
+                />
+                <span className="text-xs text-slate-400">至</span>
+                <input
+                  type="time"
+                  disabled={!lunchBreakEnabled}
+                  value={lunchEndTime}
+                  onChange={(e) => {
+                    if (e.target.value) setBreakConfig({ lunchEndTime: e.target.value });
+                  }}
+                  className="flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none disabled:opacity-50"
+                />
+              </div>
+              <p className="text-[10px] text-slate-400">
+                午休期间暂停倒计时不弹锁屏，复工时刻自动重新开始一个完整工作周期。
+              </p>
             </div>
           </div>
 
-          <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 text-xs">
-            <input
-              type="checkbox"
-              checked={breakLockEnabled}
-              onChange={(e) => setBreakConfig({ breakLockEnabled: e.target.checked })}
-              className="mt-0.5 rounded border-gray-300 text-teal-600"
-            />
-            <div>
-              <div className="flex items-center gap-1 font-medium text-gray-800">
-                <Lock className="h-3.5 w-3.5 text-teal-600" />
-                <span>到期置顶全屏锁屏</span>
-              </div>
-              <p className="mt-0.5 text-[11px] text-gray-500">
-                关闭后仅在右上角弹出温和休息气泡提醒，不强制占满全屏。
-              </p>
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white bg-white/90 px-3 py-2.5 ${
+              !workScheduleEnabled ? "pointer-events-none opacity-50" : ""
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-[11px] font-medium text-slate-700">生效星期：</span>
+              {WEEKDAY_OPTIONS.map((w) => {
+                const active = workDays.includes(w.day);
+                return (
+                  <button
+                    key={w.day}
+                    type="button"
+                    onClick={() => toggleWorkDay(w.day)}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                      active
+                        ? "bg-blue-600 text-white shadow-2xs"
+                        : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+                    }`}
+                  >
+                    {w.label}
+                  </button>
+                );
+              })}
             </div>
-          </label>
+            <div className="flex items-center gap-1.5 text-[10px]">
+              <span className="text-slate-400">{formatWorkDaysSummary(workDays)}</span>
+              <button
+                type="button"
+                onClick={() => setBreakConfig({ workDays: [1, 2, 3, 4, 5] })}
+                className="rounded border border-slate-200 px-1.5 py-0.5 text-slate-600 hover:bg-slate-100"
+              >
+                工作日
+              </button>
+              <button
+                type="button"
+                onClick={() => setBreakConfig({ workDays: [1, 2, 3, 4, 5, 6] })}
+                className="rounded border border-slate-200 px-1.5 py-0.5 text-slate-600 hover:bg-slate-100"
+              >
+                单休
+              </button>
+              <button
+                type="button"
+                onClick={() => setBreakConfig({ workDays: [1, 2, 3, 4, 5, 6, 7] })}
+                className="rounded border border-slate-200 px-1.5 py-0.5 text-slate-600 hover:bg-slate-100"
+              >
+                每天
+              </button>
+            </div>
+          </div>
+        </div>
 
-          <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 text-xs">
-            <input
-              type="checkbox"
-              checked={breakStrictMode}
-              onChange={(e) => setBreakConfig({ breakStrictMode: e.target.checked })}
-              className="mt-0.5 rounded border-gray-300 text-rose-600"
-            />
-            <div>
-              <div className="flex items-center gap-1 font-medium text-gray-800">
-                <ShieldAlert className="h-3.5 w-3.5 text-rose-500" />
-                <span>严格模式防误关</span>
-              </div>
-              <p className="mt-0.5 text-[11px] text-gray-500">
-                拦截 Esc 键，紧急情况需长按「紧急解锁」按钮 3 秒才能提前退出。
-              </p>
+        {/* 3. 强制模式与解锁策略全配置 */}
+        <div className="space-y-3 rounded-xl border border-rose-200/70 bg-rose-50/30 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <ShieldAlert className="h-3.5 w-3.5 text-rose-500" />
+              <span>3. 强制模式与跳过解锁策略</span>
             </div>
+            <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-rose-700 ring-1 ring-rose-200/80">
+              当前：{formatStrictPolicySummary({ breakStrictMode, strictUnlockMode, strictHoldSeconds })}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-white bg-white/95 p-3 text-xs">
+              <input
+                type="checkbox"
+                checked={breakLockEnabled}
+                onChange={(e) => setBreakConfig({ breakLockEnabled: e.target.checked })}
+                className="mt-0.5 rounded border-gray-300 text-teal-600"
+              />
+              <div>
+                <div className="flex items-center gap-1 font-medium text-gray-800">
+                  <Lock className="h-3.5 w-3.5 text-teal-600" />
+                  <span>到期置顶全屏锁屏</span>
+                </div>
+                <p className="mt-0.5 text-[10px] text-gray-500">
+                  关闭后仅右上角气泡提醒，不强制全屏覆盖。
+                </p>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-white bg-white/95 p-3 text-xs">
+              <input
+                type="checkbox"
+                checked={breakStrictMode}
+                onChange={(e) => setBreakConfig({ breakStrictMode: e.target.checked })}
+                className="mt-0.5 rounded border-gray-300 text-rose-600"
+              />
+              <div>
+                <div className="flex items-center gap-1 font-medium text-gray-800">
+                  <ShieldAlert className="h-3.5 w-3.5 text-rose-500" />
+                  <span>开启强制防跳过模式</span>
+                </div>
+                <p className="mt-0.5 text-[10px] text-gray-500">
+                  关闭为宽松模式（可一键跳过或推迟休息）。
+                </p>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-white bg-white/95 p-3 text-xs">
+              <input
+                type="checkbox"
+                checked={soundEnabled}
+                onChange={(e) => setBreakConfig({ soundEnabled: e.target.checked })}
+                className="mt-0.5 rounded border-gray-300 text-teal-600"
+              />
+              <div>
+                <div className="flex items-center gap-1 font-medium text-gray-800">
+                  <Volume2 className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>休息开始/结束提示音</span>
+                </div>
+                <p className="mt-0.5 text-[10px] text-gray-500">
+                  办公室静音场景可关闭轻柔提示音。
+                </p>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-white bg-white/95 p-3 text-xs">
+              <input
+                type="checkbox"
+                checked={autoExitOnFinish}
+                onChange={(e) => setBreakConfig({ autoExitOnFinish: e.target.checked })}
+                className="mt-0.5 rounded border-gray-300 text-teal-600"
+              />
+              <div>
+                <div className="font-medium text-gray-800">倒计时归零自动解锁</div>
+                <p className="mt-0.5 text-[10px] text-gray-500">
+                  开启后休息满时长自动退出锁屏并开始下一轮计时。
+                </p>
+              </div>
+            </label>
+          </div>
+
+          {breakStrictMode && (
+            <div className="space-y-3 rounded-xl border border-rose-200/70 bg-white/95 p-3.5">
+              <div className="text-[11px] font-semibold text-slate-800">
+                强制模式下的紧急跳过方式
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+                {(
+                  [
+                    {
+                      mode: "hold" as StrictUnlockMode,
+                      title: `长按解锁（${strictHoldSeconds} 秒）`,
+                      desc: "需持续按住紧急解锁按钮达到设定秒数才能跳过，防止无意识手滑。",
+                      icon: ShieldAlert,
+                    },
+                    {
+                      mode: "math" as StrictUnlockMode,
+                      title: "算术验证解锁",
+                      desc: "跳过前需计算并输入一道随机加减法题，确保清醒决策。",
+                      icon: Calculator,
+                    },
+                    {
+                      mode: "none" as StrictUnlockMode,
+                      title: "纯强制不可跳过",
+                      desc: "倒计时归零前隐藏跳过按钮，仅保留 Windows 系统锁屏。",
+                      icon: Lock,
+                    },
+                  ] as const
+                ).map((item) => {
+                  const active = strictUnlockMode === item.mode;
+                  const ItemIcon = item.icon;
+                  return (
+                    <button
+                      key={item.mode}
+                      type="button"
+                      onClick={() => setBreakConfig({ strictUnlockMode: item.mode })}
+                      className={`rounded-xl border p-3 text-left transition ${
+                        active
+                          ? "border-rose-400 bg-rose-50/70 ring-1 ring-rose-300"
+                          : "border-slate-200 bg-slate-50/40 hover:border-slate-300"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                        <ItemIcon
+                          className={`h-3.5 w-3.5 ${active ? "text-rose-600" : "text-slate-400"}`}
+                        />
+                        <span>{item.title}</span>
+                      </div>
+                      <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+                        {item.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 md:grid-cols-3">
+                {strictUnlockMode === "hold" && (
+                  <div>
+                    <span className="block text-[11px] font-medium text-slate-700">
+                      长按跳过所需秒数（1~30 秒）
+                    </span>
+                    <div className="mt-1.5 flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={holdSecsInput}
+                        onChange={(e) =>
+                          setBreakInputs((p) => ({ ...p, holdSecs: e.target.value }))
+                        }
+                        onBlur={() => {
+                          const val = Number(holdSecsInput.trim());
+                          setBreakInputs((p) => ({ ...p, holdSecs: undefined }));
+                          if (Number.isFinite(val) && val > 0) {
+                            setBreakConfig({
+                              strictHoldSeconds: Math.max(1, Math.min(30, Math.round(val))),
+                            });
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                        }}
+                        className="w-16 rounded-lg border border-rose-200 px-2 py-1 font-mono text-xs text-slate-800 focus:border-rose-400 focus:outline-none"
+                      />
+                      <div className="flex gap-1">
+                        {[3, 5, 10, 15].map((sec) => (
+                          <button
+                            key={sec}
+                            type="button"
+                            onClick={() => {
+                              setBreakInputs((p) => ({ ...p, holdSecs: undefined }));
+                              setBreakConfig({ strictHoldSeconds: sec });
+                            }}
+                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                              strictHoldSeconds === sec
+                                ? "bg-rose-600 text-white"
+                                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                            }`}
+                          >
+                            {sec}s
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200/80 bg-slate-50/60 p-2.5 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={strictBlockEsc}
+                    onChange={(e) => setBreakConfig({ strictBlockEsc: e.target.checked })}
+                    className="mt-0.5 rounded border-gray-300 text-rose-600"
+                  />
+                  <div>
+                    <div className="font-medium text-slate-800">拦截 Esc 键退出锁屏</div>
+                    <p className="mt-0.5 text-[10px] text-slate-500">
+                      防止习惯性按 Esc 键误关休息锁屏界面。
+                    </p>
+                  </div>
+                </label>
+
+                <div className="rounded-lg border border-slate-200/80 bg-slate-50/60 p-2.5 text-xs space-y-1.5">
+                  <label className="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={strictAllowSnooze}
+                      onChange={(e) => setBreakConfig({ strictAllowSnooze: e.target.checked })}
+                      className="rounded border-gray-300 text-amber-600"
+                    />
+                    <span>强制模式下仍允许推迟</span>
+                  </label>
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span>每日推迟上限（0=不限）</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      value={maxSnoozeInput}
+                      onChange={(e) =>
+                        setBreakInputs((p) => ({ ...p, maxSnooze: e.target.value }))
+                      }
+                      onBlur={() => {
+                        const val = Number(maxSnoozeInput.trim());
+                        setBreakInputs((p) => ({ ...p, maxSnooze: undefined }));
+                        if (Number.isFinite(val)) {
+                          setBreakConfig({
+                            maxSnoozePerDay: Math.max(0, Math.min(20, Math.round(val))),
+                          });
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                      }}
+                      className="w-14 rounded border border-slate-200 bg-white px-2 py-0.5 text-right font-mono text-xs text-slate-800 focus:border-amber-400 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 自定义锁屏标语 */}
+          <label className="block text-xs">
+            <span className="mb-1 block text-[11px] font-medium text-slate-700">
+              自定义锁屏护眼提醒标语（可选，留空自动轮播内置健康小贴士）
+            </span>
+            <input
+              type="text"
+              maxLength={200}
+              value={customMsgInput}
+              onChange={(e) => setBreakInputs((p) => ({ ...p, customMsg: e.target.value }))}
+              onBlur={() => {
+                const nextMsg = customMsgInput.trim();
+                setBreakInputs((p) => ({ ...p, customMsg: undefined }));
+                if (nextMsg !== customBreakMessage) {
+                  setBreakConfig({ customBreakMessage: nextMsg });
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+              }}
+              placeholder="例如：起身接杯水、活动颈椎、远眺窗外 5 分钟，代码跑不掉！"
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none"
+            />
           </label>
         </div>
       </section>

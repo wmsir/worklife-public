@@ -360,6 +360,8 @@ pub fn run() {
             break_lock::enter_break_lock_window,
             break_lock::exit_break_lock_window,
             break_lock::lock_windows_workstation,
+            break_lock::get_break_lock_config,
+            break_lock::save_break_lock_config,
             attendance::get_attendance_config,
             attendance::save_attendance_config,
             attendance::query_attendance,

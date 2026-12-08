@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { BreakLockConfig } from "./breakSchedule";
 import type {
   ApiConfig,
   AttendanceConfig,
@@ -602,6 +603,9 @@ export const api = {
   enterBreakLockWindow: () => invoke<void>("enter_break_lock_window"),
   exitBreakLockWindow: () => invoke<void>("exit_break_lock_window"),
   lockWindowsWorkstation: () => invoke<void>("lock_windows_workstation"),
+  getBreakLockConfig: () => invoke<BreakLockConfig | null>("get_break_lock_config"),
+  saveBreakLockConfig: (config: BreakLockConfig) =>
+    invoke<BreakLockConfig>("save_break_lock_config", { config }),
 };
 
 export async function wtCall<T = unknown>(

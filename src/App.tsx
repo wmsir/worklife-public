@@ -16,7 +16,7 @@ import {
 } from "./lib/api";
 import { TodayPage } from "./pages/TodayPage";
 import { useAppStore } from "./store/appStore";
-import { useAttendanceStore, useLogStore } from "./store/runtimeStore";
+import { useAttendanceStore, useFocusStore, useLogStore } from "./store/runtimeStore";
 
 const ApiConfigPage = lazy(() =>
   import("./pages/ApiConfigPage").then((m) => ({ default: m.ApiConfigPage })),
@@ -274,6 +274,7 @@ export default function App() {
   useEffect(() => {
     if (!initialized || checkedStartupAuth.current) return;
     checkedStartupAuth.current = true;
+    void useFocusStore.getState().hydrateBreakConfigFromDisk();
     void useAttendanceStore.getState().bootstrapAttendance();
     if (settings?.cookies?.length) {
       api

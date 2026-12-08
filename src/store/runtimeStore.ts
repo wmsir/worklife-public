@@ -1,6 +1,13 @@
 import { toast } from "sonner";
 import { create } from "zustand";
 import { api, wtCall } from "../lib/api";
+import {
+  type BreakLockConfig,
+  DEFAULT_BREAK_LOCK_CONFIG,
+  type StrictUnlockMode,
+  clampDurationMins,
+  normalizeBreakLockConfig,
+} from "../lib/breakSchedule";
 import { monthRangeYmd, todayYmd, weekRangeYmd } from "../lib/date";
 import type {
   AttendanceConfig,
@@ -13,84 +20,73 @@ import { getConst } from "../lib/wtx";
 const MAX_LOGS = 800;
 const FLUSH_INTERVAL_MS = 100;
 const BREAK_REMINDER_STORAGE_KEY = "lw.breakReminderMins";
-const BREAK_CONFIG_STORAGE_KEY = "lw.breakLockConfig.v1";
+const BREAK_CONFIG_STORAGE_KEY_V1 = "lw.breakLockConfig.v1";
+const BREAK_CONFIG_STORAGE_KEY = "lw.breakLockConfig.v2";
 const BREAK_COMPLETED_STORAGE_KEY = "lw.breakCompletedToday.v1";
+const BREAK_SNOOZED_STORAGE_KEY = "lw.breakSnoozedToday.v1";
 
 export type BreakReminderMins = number;
+export type { BreakLockConfig, StrictUnlockMode };
 
-export interface BreakLockConfig {
-  breakReminderMins: number;
-  breakDurationMins: number;
-  breakLockEnabled: boolean;
-  breakStrictMode: boolean;
-}
-
-const DEFAULT_BREAK_CONFIG: BreakLockConfig = {
-  breakReminderMins: 45,
-  breakDurationMins: 5,
-  breakLockEnabled: true,
-  breakStrictMode: true,
-};
-
-function clampReminderMins(v: number): number {
-  if (!Number.isFinite(v) || v <= 0) return 0;
-  return Math.max(1, Math.min(240, Math.round(v)));
-}
-
-function clampDurationMins(v: number): number {
-  if (!Number.isFinite(v) || v <= 0) return 5;
-  return Math.max(1, Math.min(30, Math.round(v)));
+function extractBreakConfig(s: BreakLockConfig): BreakLockConfig {
+  return {
+    breakReminderMins: s.breakReminderMins,
+    breakDurationMins: s.breakDurationMins,
+    breakLockEnabled: s.breakLockEnabled,
+    breakStrictMode: s.breakStrictMode,
+    strictUnlockMode: s.strictUnlockMode,
+    strictHoldSeconds: s.strictHoldSeconds,
+    strictBlockEsc: s.strictBlockEsc,
+    strictAllowSnooze: s.strictAllowSnooze,
+    maxSnoozePerDay: s.maxSnoozePerDay,
+    snoozeMinutes: s.snoozeMinutes,
+    preWarnSeconds: s.preWarnSeconds,
+    soundEnabled: s.soundEnabled,
+    autoExitOnFinish: s.autoExitOnFinish,
+    customBreakMessage: s.customBreakMessage,
+    workScheduleEnabled: s.workScheduleEnabled,
+    workStartTime: s.workStartTime,
+    workEndTime: s.workEndTime,
+    lunchBreakEnabled: s.lunchBreakEnabled,
+    lunchStartTime: s.lunchStartTime,
+    lunchEndTime: s.lunchEndTime,
+    workDays: [...s.workDays],
+  };
 }
 
 function loadBreakConfig(): BreakLockConfig {
   try {
-    const raw = window.localStorage.getItem(BREAK_CONFIG_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<BreakLockConfig>;
-      return {
-        breakReminderMins:
-          typeof parsed.breakReminderMins === "number"
-            ? clampReminderMins(parsed.breakReminderMins)
-            : DEFAULT_BREAK_CONFIG.breakReminderMins,
-        breakDurationMins:
-          typeof parsed.breakDurationMins === "number"
-            ? clampDurationMins(parsed.breakDurationMins)
-            : DEFAULT_BREAK_CONFIG.breakDurationMins,
-        breakLockEnabled:
-          typeof parsed.breakLockEnabled === "boolean"
-            ? parsed.breakLockEnabled
-            : DEFAULT_BREAK_CONFIG.breakLockEnabled,
-        breakStrictMode:
-          typeof parsed.breakStrictMode === "boolean"
-            ? parsed.breakStrictMode
-            : DEFAULT_BREAK_CONFIG.breakStrictMode,
-      };
+    const rawV2 = window.localStorage.getItem(BREAK_CONFIG_STORAGE_KEY);
+    if (rawV2) {
+      return normalizeBreakLockConfig(JSON.parse(rawV2) as Partial<BreakLockConfig>);
+    }
+    const rawV1 = window.localStorage.getItem(BREAK_CONFIG_STORAGE_KEY_V1);
+    if (rawV1) {
+      return normalizeBreakLockConfig(JSON.parse(rawV1) as Partial<BreakLockConfig>);
     }
     const legacyRaw = Number(window.localStorage.getItem(BREAK_REMINDER_STORAGE_KEY) || "0");
     if (legacyRaw > 0) {
-      return {
-        ...DEFAULT_BREAK_CONFIG,
-        breakReminderMins: clampReminderMins(legacyRaw),
-      };
+      return normalizeBreakLockConfig({ breakReminderMins: legacyRaw });
     }
   } catch {
     // Ignore storage errors
   }
-  return { ...DEFAULT_BREAK_CONFIG };
+  return { ...DEFAULT_BREAK_LOCK_CONFIG, workDays: [...DEFAULT_BREAK_LOCK_CONFIG.workDays] };
 }
 
-function saveBreakConfig(cfg: BreakLockConfig) {
+function saveBreakConfigLocal(cfg: BreakLockConfig) {
   try {
     window.localStorage.setItem(BREAK_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
+    window.localStorage.setItem(BREAK_CONFIG_STORAGE_KEY_V1, JSON.stringify(cfg));
     window.localStorage.setItem(BREAK_REMINDER_STORAGE_KEY, String(cfg.breakReminderMins));
   } catch {
     // Ignore storage errors
   }
 }
 
-function loadBreakCompletedToday(): number {
+function loadDailyCounter(key: string): number {
   try {
-    const raw = window.localStorage.getItem(BREAK_COMPLETED_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return 0;
     const parsed = JSON.parse(raw) as { date?: string; count?: number };
     if (parsed.date === todayYmd() && typeof parsed.count === "number" && parsed.count >= 0) {
@@ -102,22 +98,19 @@ function loadBreakCompletedToday(): number {
   return 0;
 }
 
+function saveDailyCounter(key: string, count: number) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify({ date: todayYmd(), count }));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function nowTimeStr(): string {
   const d = new Date();
   return [d.getHours(), d.getMinutes(), d.getSeconds()]
     .map((n) => String(n).padStart(2, "0"))
     .join(":");
-}
-
-function saveBreakCompletedToday(count: number) {
-  try {
-    window.localStorage.setItem(
-      BREAK_COMPLETED_STORAGE_KEY,
-      JSON.stringify({ date: todayYmd(), count }),
-    );
-  } catch {
-    // Ignore storage errors
-  }
 }
 
 interface LogState {
@@ -179,17 +172,13 @@ export const useLogStore = create<LogState>((set) => ({
   },
 }));
 
-interface FocusState {
+interface FocusState extends BreakLockConfig {
   focusTodoId: string | null;
   focusTitle: string;
   focusSecondsLeft: number;
   focusTotalSeconds: number;
   focusEndAtMs: number | null;
   focusRunning: boolean;
-  breakReminderMins: BreakReminderMins;
-  breakDurationMins: number;
-  breakLockEnabled: boolean;
-  breakStrictMode: boolean;
   breakNextDueAt: number | null;
   breakPaused: boolean;
   breakPausedRemainMs: number;
@@ -199,6 +188,7 @@ interface FocusState {
   breakEndAtMs: number | null;
   breakStatsDate: string;
   breakCompletedToday: number;
+  breakSnoozedToday: number;
 
   startFocus: (todoId: string | null, title: string, minutes?: number) => void;
   pauseFocus: () => void;
@@ -207,18 +197,24 @@ interface FocusState {
   tickFocus: () => boolean;
   setBreakReminderMins: (mins: BreakReminderMins) => void;
   setBreakConfig: (patch: Partial<BreakLockConfig>) => void;
+  resetBreakConfigToDefaults: () => void;
+  hydrateBreakConfigFromDisk: () => Promise<void>;
   toggleBreakPaused: () => void;
   resetBreakTimer: () => void;
   triggerBreakNow: (customSeconds?: number) => void;
-  snoozeBreak: (mins?: number) => void;
+  snoozeBreak: (mins?: number, countQuota?: boolean) => boolean;
   finishBreak: (completed: boolean) => void;
   tickBreak: () => boolean;
 }
 
 const initBreakCfg: BreakLockConfig =
-  typeof window !== "undefined" ? loadBreakConfig() : { ...DEFAULT_BREAK_CONFIG };
+  typeof window !== "undefined"
+    ? loadBreakConfig()
+    : { ...DEFAULT_BREAK_LOCK_CONFIG, workDays: [...DEFAULT_BREAK_LOCK_CONFIG.workDays] };
 const initCompletedToday =
-  typeof window !== "undefined" ? loadBreakCompletedToday() : 0;
+  typeof window !== "undefined" ? loadDailyCounter(BREAK_COMPLETED_STORAGE_KEY) : 0;
+const initSnoozedToday =
+  typeof window !== "undefined" ? loadDailyCounter(BREAK_SNOOZED_STORAGE_KEY) : 0;
 
 export const useFocusStore = create<FocusState>((set, get) => ({
   focusTodoId: null,
@@ -227,10 +223,7 @@ export const useFocusStore = create<FocusState>((set, get) => ({
   focusTotalSeconds: 1500,
   focusEndAtMs: null,
   focusRunning: false,
-  breakReminderMins: initBreakCfg.breakReminderMins,
-  breakDurationMins: initBreakCfg.breakDurationMins,
-  breakLockEnabled: initBreakCfg.breakLockEnabled,
-  breakStrictMode: initBreakCfg.breakStrictMode,
+  ...initBreakCfg,
   breakNextDueAt:
     initBreakCfg.breakReminderMins > 0
       ? Date.now() + initBreakCfg.breakReminderMins * 60_000
@@ -243,6 +236,7 @@ export const useFocusStore = create<FocusState>((set, get) => ({
   breakEndAtMs: null,
   breakStatsDate: todayYmd(),
   breakCompletedToday: initCompletedToday,
+  breakSnoozedToday: initSnoozedToday,
 
   startFocus: (todoId, title, minutes = 25) => {
     const total = Math.max(60, Math.round(minutes * 60));
@@ -310,21 +304,12 @@ export const useFocusStore = create<FocusState>((set, get) => ({
 
   setBreakConfig: (patch) => {
     const s = get();
-    const next: BreakLockConfig = {
-      breakReminderMins:
-        patch.breakReminderMins !== undefined
-          ? clampReminderMins(patch.breakReminderMins)
-          : s.breakReminderMins,
-      breakDurationMins:
-        patch.breakDurationMins !== undefined
-          ? clampDurationMins(patch.breakDurationMins)
-          : s.breakDurationMins,
-      breakLockEnabled:
-        patch.breakLockEnabled !== undefined ? patch.breakLockEnabled : s.breakLockEnabled,
-      breakStrictMode:
-        patch.breakStrictMode !== undefined ? patch.breakStrictMode : s.breakStrictMode,
-    };
-    saveBreakConfig(next);
+    const next = normalizeBreakLockConfig({
+      ...extractBreakConfig(s),
+      ...patch,
+    });
+    saveBreakConfigLocal(next);
+    void api.saveBreakLockConfig(next).catch(() => {});
     const intervalChanged = next.breakReminderMins !== s.breakReminderMins;
     set({
       ...next,
@@ -339,6 +324,43 @@ export const useFocusStore = create<FocusState>((set, get) => ({
           }
         : {}),
     });
+  },
+
+  resetBreakConfigToDefaults: () => {
+    get().setBreakConfig({
+      ...DEFAULT_BREAK_LOCK_CONFIG,
+      workDays: [...DEFAULT_BREAK_LOCK_CONFIG.workDays],
+    });
+  },
+
+  hydrateBreakConfigFromDisk: async () => {
+    try {
+      const diskCfg = await api.getBreakLockConfig();
+      if (diskCfg) {
+        const norm = normalizeBreakLockConfig(diskCfg);
+        saveBreakConfigLocal(norm);
+        const s = get();
+        const intervalChanged = norm.breakReminderMins !== s.breakReminderMins;
+        set({
+          ...norm,
+          ...(intervalChanged
+            ? {
+                breakNextDueAt:
+                  norm.breakReminderMins > 0
+                    ? Date.now() + norm.breakReminderMins * 60_000
+                    : null,
+                breakPaused: false,
+                breakPausedRemainMs: 0,
+              }
+            : {}),
+        });
+      } else {
+        const current = extractBreakConfig(get());
+        void api.saveBreakLockConfig(current).catch(() => {});
+      }
+    } catch {
+      // Fallback gracefully to localStorage config
+    }
   },
 
   toggleBreakPaused: () => {
@@ -388,30 +410,47 @@ export const useFocusStore = create<FocusState>((set, get) => ({
       breakTotalSeconds: total,
       breakEndAtMs: Date.now() + total * 1000,
       ...(s.breakStatsDate !== today
-        ? { breakStatsDate: today, breakCompletedToday: 0 }
+        ? { breakStatsDate: today, breakCompletedToday: 0, breakSnoozedToday: 0 }
         : {}),
     });
   },
 
-  snoozeBreak: (mins = 5) => {
-    const safeMins = Math.max(1, Math.min(60, Math.round(mins)));
+  snoozeBreak: (mins, countQuota = true) => {
+    const s = get();
+    const today = todayYmd();
+    const curSnoozed = s.breakStatsDate === today ? s.breakSnoozedToday : 0;
+    const curCompleted = s.breakStatsDate === today ? s.breakCompletedToday : 0;
+    if (countQuota && s.maxSnoozePerDay > 0 && curSnoozed >= s.maxSnoozePerDay) {
+      return false;
+    }
+    const targetMins = mins ?? s.snoozeMinutes;
+    const safeMins = Math.max(1, Math.min(60, Math.round(targetMins)));
+    const nextSnoozed = countQuota ? curSnoozed + 1 : curSnoozed;
+    if (countQuota) {
+      saveDailyCounter(BREAK_SNOOZED_STORAGE_KEY, nextSnoozed);
+    }
     set({
       breakActive: false,
       breakSecondsLeft: 0,
       breakEndAtMs: null,
       breakPaused: false,
       breakPausedRemainMs: 0,
+      breakStatsDate: today,
+      breakCompletedToday: curCompleted,
+      breakSnoozedToday: nextSnoozed,
       breakNextDueAt: Date.now() + safeMins * 60_000,
     });
+    return true;
   },
 
   finishBreak: (completed) => {
     const s = get();
     const today = todayYmd();
     let nextCompleted = s.breakStatsDate === today ? s.breakCompletedToday : 0;
+    const curSnoozed = s.breakStatsDate === today ? s.breakSnoozedToday : 0;
     if (completed) {
       nextCompleted += 1;
-      saveBreakCompletedToday(nextCompleted);
+      saveDailyCounter(BREAK_COMPLETED_STORAGE_KEY, nextCompleted);
     }
     set({
       breakActive: false,
@@ -421,6 +460,7 @@ export const useFocusStore = create<FocusState>((set, get) => ({
       breakPausedRemainMs: 0,
       breakStatsDate: today,
       breakCompletedToday: nextCompleted,
+      breakSnoozedToday: curSnoozed,
       breakNextDueAt:
         s.breakReminderMins > 0 ? Date.now() + s.breakReminderMins * 60_000 : null,
     });
@@ -430,7 +470,7 @@ export const useFocusStore = create<FocusState>((set, get) => ({
     const s = get();
     const today = todayYmd();
     if (s.breakStatsDate !== today) {
-      set({ breakStatsDate: today, breakCompletedToday: 0 });
+      set({ breakStatsDate: today, breakCompletedToday: 0, breakSnoozedToday: 0 });
     }
     if (!s.breakActive || s.breakSecondsLeft <= 0) return false;
     const next = s.breakEndAtMs
