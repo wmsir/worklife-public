@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import {
   Check,
@@ -135,22 +136,50 @@ export function FocusTimerPill() {
   const incrementTodoPomodoro = useAppStore((s) => s.incrementTodoPomodoro);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number }>({
+    top: 58,
+    left: 16,
+  });
   const [customTitle, setCustomTitle] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
   const boxRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const warnedDueAtRef = useRef<number | null>(null);
   const wasOutOfScheduleRef = useRef<boolean>(false);
+
+  const computePopoverPos = useCallback(() => {
+    const rect = boxRef.current?.getBoundingClientRect();
+    if (!rect) return { top: 58, left: 16 };
+    const panelWidth = Math.min(356, Math.max(280, window.innerWidth - 16));
+    const left = Math.max(8, Math.min(rect.right - panelWidth, window.innerWidth - panelWidth - 8));
+    const top = Math.min(rect.bottom + 8, Math.max(8, window.innerHeight - 120));
+    return { top, left };
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
+      const target = e.target as Node;
+      if (boxRef.current?.contains(target) || popoverRef.current?.contains(target)) {
+        return;
       }
+      setMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    const onViewportChange = () => {
+      setPopoverPos(computePopoverPos());
     };
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [menuOpen]);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onViewportChange);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onViewportChange);
+    };
+  }, [menuOpen, computePopoverPos]);
 
   // 1-second timer only active while a Pomodoro countdown is running
   useEffect(() => {
@@ -345,6 +374,9 @@ export function FocusTimerPill() {
         type="button"
         onClick={() => {
           setNowMs(Date.now());
+          if (!menuOpen) {
+            setPopoverPos(computePopoverPos());
+          }
           setMenuOpen((o) => !o);
         }}
         title={
@@ -402,8 +434,14 @@ export function FocusTimerPill() {
         )}
       </button>
 
-      {menuOpen && (
-        <div className="absolute right-0 z-40 mt-1.5 max-h-[82vh] w-84 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl">
+      {menuOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            style={{ top: popoverPos.top, left: popoverPos.left }}
+            className="lw-popover-panel fixed z-40 max-h-[calc(100vh-76px)] w-[356px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xl"
+          >
           <div className="text-xs font-semibold text-slate-900">快速开启专注计时</div>
           <input
             type="text"
@@ -710,8 +748,9 @@ export function FocusTimerPill() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </div>
   );
 }

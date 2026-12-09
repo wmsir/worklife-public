@@ -1125,7 +1125,7 @@ export function Layout() {
       {/* 右侧主区 + 底部日志抽屉 (@container 自适应容器查询) */}
       <div className="@container flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* 顶栏 */}
-        <header className="flex h-13 shrink-0 items-center justify-between gap-3 border-b border-slate-200/90 bg-white/95 px-4 backdrop-blur-xs">
+        <header className="relative z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-slate-200/90 bg-white/95 px-4 backdrop-blur-xs">
           <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
             <button
               type="button"

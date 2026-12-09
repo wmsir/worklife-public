@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import {
   Calendar,
@@ -21,8 +22,22 @@ interface Props {
 export function AlmanacPopover({ today, todayCnInfo }: Props) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number }>({
+    top: 58,
+    left: 16,
+  });
   const [inspectDate, setInspectDate] = useState(today);
   const boxRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  const computePopoverPos = useCallback(() => {
+    const rect = boxRef.current?.getBoundingClientRect();
+    if (!rect) return { top: 58, left: 16 };
+    const panelWidth = Math.min(384, Math.max(300, window.innerWidth - 16));
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - panelWidth - 8));
+    const top = Math.min(rect.bottom + 8, Math.max(8, window.innerHeight - 120));
+    return { top, left };
+  }, []);
 
   useEffect(() => {
     setInspectDate(today);
@@ -31,20 +46,27 @@ export function AlmanacPopover({ today, todayCnInfo }: Props) {
   useEffect(() => {
     if (!open) return;
     const onMouseDown = (e: MouseEvent) => {
-      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
-        setOpen(false);
+      const target = e.target as Node;
+      if (boxRef.current?.contains(target) || popoverRef.current?.contains(target)) {
+        return;
       }
+      setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
+    const onResize = () => {
+      setPopoverPos(computePopoverPos());
+    };
     window.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onResize);
     };
-  }, [open]);
+  }, [open, computePopoverPos]);
 
   const todayAlmanac = useMemo(() => getLunarAlmanac(today), [today]);
   const inspectAlmanac = useMemo(() => getLunarAlmanac(inspectDate), [inspectDate]);
@@ -67,7 +89,12 @@ export function AlmanacPopover({ today, todayCnInfo }: Props) {
     <div ref={boxRef} className="relative shrink-0">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (!open) {
+            setPopoverPos(computePopoverPos());
+          }
+          setOpen((v) => !v);
+        }}
         title="点击查看完整公历年月日、生肖年份、农历、二十四节气与年度进度"
         className="lw-nums hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-slate-200/90 bg-slate-50/90 px-2.5 py-1 text-xs text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50/70 hover:text-blue-700 @[820px]:inline-flex"
       >
@@ -110,8 +137,14 @@ export function AlmanacPopover({ today, todayCnInfo }: Props) {
         )}
       </button>
 
-      {open && (
-        <div className="lw-popover-panel absolute left-0 z-50 mt-2 w-88 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl sm:w-96">
+      {open &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            style={{ top: popoverPos.top, left: popoverPos.left }}
+            className="lw-popover-panel fixed z-40 max-h-[calc(100vh-76px)] w-88 max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl sm:w-96"
+          >
           <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
             <div className="flex items-center gap-1">
               <button
@@ -279,8 +312,9 @@ export function AlmanacPopover({ today, todayCnInfo }: Props) {
               <ExternalLink className="h-3.5 w-3.5" />
             </button>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </div>
   );
 }
