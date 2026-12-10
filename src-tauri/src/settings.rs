@@ -89,6 +89,7 @@ pub fn default_worktime_config() -> Value {
         "space_id": "1",
         "role_name": "开发",
         "branch_ref": "master",
+        "branch_user_tag": "meng",
         "branch_default_reviewers": {},
         "wechat_config": {
             "enabled": false,
@@ -175,6 +176,10 @@ pub fn load_settings_sync(app: &AppHandle) -> Result<Settings, String> {
     }
     if cfg.worktime.is_null() {
         cfg.worktime = default_worktime_config();
+    } else if let Some(obj) = cfg.worktime.as_object_mut() {
+        if !obj.contains_key("branch_user_tag") {
+            obj.insert("branch_user_tag".to_string(), json!("meng"));
+        }
     }
     Ok(cfg)
 }
@@ -240,5 +245,11 @@ mod tests {
             resolve_data_root_with_base("LifeWorkData", None),
             PathBuf::from("LifeWorkData")
         );
+    }
+
+    #[test]
+    fn test_default_worktime_config_includes_branch_user_tag() {
+        let wt = super::default_worktime_config();
+        assert_eq!(wt["branch_user_tag"], serde_json::json!("meng"));
     }
 }

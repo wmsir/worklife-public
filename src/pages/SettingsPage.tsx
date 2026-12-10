@@ -326,6 +326,9 @@ export function SettingsPage() {
       }
       if (typeof src.role_name === "string") nextWt.role_name = src.role_name;
       if (typeof src.branch_ref === "string") nextWt.branch_ref = src.branch_ref;
+      if (typeof src.branch_user_tag === "string") {
+        nextWt.branch_user_tag = src.branch_user_tag;
+      }
 
       let importedProjectsText: string | null = null;
       if (Array.isArray(src.branch_projects)) {
@@ -494,6 +497,7 @@ export function SettingsPage() {
       ...draft,
       worktime: {
         ...draft.worktime,
+        branch_user_tag: (draft.worktime.branch_user_tag ?? "meng").trim(),
         branch_projects: parsedProjects,
         branch_default_reviewers: parsedReviewers,
       },
@@ -1499,6 +1503,21 @@ export function SettingsPage() {
               placeholder="UAT"
               className="mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 font-mono text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
             />
+          </label>
+          <label className="block">
+            <span className="text-xs font-medium text-gray-700">
+              默认分支个人标识 (branch_user_tag)
+            </span>
+            <input
+              type="text"
+              value={wt.branch_user_tag ?? "meng"}
+              onChange={(e) => updateWt("branch_user_tag", e.target.value)}
+              placeholder="meng"
+              className="mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 font-mono text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
+            />
+            <span className="mt-1 block text-[11px] text-gray-400">
+              创建分支自动拼接「任务号-个人标识-源分支」时默认使用，留空则不拼接标识。
+            </span>
           </label>
         </div>
 

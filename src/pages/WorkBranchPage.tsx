@@ -65,6 +65,8 @@ interface BranchCreateItemResult {
   status?: string;
 }
 
+const DEFAULT_BRANCH_USER_TAG = "meng";
+
 export function WorkBranchPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -83,8 +85,14 @@ export function WorkBranchPage() {
   const [summary, setSummary] = useState<TaskSummary | null>(null);
   const [querying, setQuerying] = useState(false);
 
+  const savedUserTag =
+    settings?.worktime.branch_user_tag !== undefined
+      ? settings.worktime.branch_user_tag
+      : DEFAULT_BRANCH_USER_TAG;
   const [refBranch, setRefBranch] = useState(settings?.worktime.branch_ref || "SIT");
-  const [userTag, setUserTag] = useState("DEV");
+  const [userTagDraft, setUserTagDraft] = useState<string | null>(null);
+  const userTag = userTagDraft ?? savedUserTag;
+  const [savingUserTag, setSavingUserTag] = useState(false);
   const [branchName, setBranchName] = useState("");
   const [autoCompose, setAutoCompose] = useState(true);
 
@@ -317,6 +325,31 @@ export function WorkBranchPage() {
     setSelectedProjects((prev) => prev.filter((x) => x !== proj));
   };
 
+  const handleSaveUserTagDefault = async () => {
+    if (!settings) return;
+    const cleanTag = userTag.trim();
+    setSavingUserTag(true);
+    try {
+      await saveSettings({
+        ...settings,
+        worktime: {
+          ...settings.worktime,
+          branch_user_tag: cleanTag,
+        },
+      });
+      setUserTagDraft(null);
+      toast.success(
+        cleanTag
+          ? `已将默认个人标识设为「${cleanTag}」`
+          : "已清空默认个人标识（创建分支时不再自动拼接标识）",
+      );
+    } catch (e) {
+      toast.error(`保存个人标识失败: ${String(e)}`);
+    } finally {
+      setSavingUserTag(false);
+    }
+  };
+
   const handleSaveProjectsToSettings = async () => {
     if (!settings) return;
     try {
@@ -325,10 +358,11 @@ export function WorkBranchPage() {
         worktime: {
           ...settings.worktime,
           branch_ref: refBranch.trim() || settings.worktime.branch_ref,
+          branch_user_tag: userTag.trim(),
           branch_projects: allProjects,
         },
       });
-      toast.success(`已保存 ${allProjects.length} 个默认仓库与源分支配置`);
+      toast.success(`已保存 ${allProjects.length} 个默认仓库、源分支与个人标识配置`);
     } catch (e) {
       toast.error(`保存工程列表失败: ${String(e)}`);
     }
@@ -822,16 +856,28 @@ export function WorkBranchPage() {
         )}
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <label className="block">
-            <span className="text-xs font-medium text-gray-700">个人标识</span>
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-gray-700">个人标识</span>
+              <button
+                type="button"
+                disabled={!settings || savingUserTag || userTag.trim() === savedUserTag.trim()}
+                onClick={() => void handleSaveUserTagDefault()}
+                title="将当前个人标识保存为系统默认配置"
+                className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-50 disabled:text-gray-400"
+              >
+                <Save className="h-2.5 w-2.5" />
+                <span>{userTag.trim() === savedUserTag.trim() ? "已是默认" : "设为默认"}</span>
+              </button>
+            </div>
             <input
               type="text"
               value={userTag}
-              onChange={(e) => setUserTag(e.target.value)}
-              placeholder="如 DEV"
+              onChange={(e) => setUserTagDraft(e.target.value)}
+              placeholder="如 meng"
               className="mt-1 w-full rounded-xl border border-gray-200 px-3 py-2 font-mono text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
             />
-          </label>
+          </div>
 
           <div className="md:col-span-2">
             <div className="flex items-center justify-between">
@@ -854,7 +900,7 @@ export function WorkBranchPage() {
                   setAutoCompose(false);
                   setBranchName(e.target.value);
                 }}
-                placeholder="例如 TASK-0001-DEV-SIT"
+                placeholder="例如 TASK-0001-meng-SIT"
                 className="min-w-0 flex-1 rounded-xl border border-gray-200 px-3 py-2 font-mono text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
               />
               <button

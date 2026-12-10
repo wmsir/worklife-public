@@ -28,6 +28,7 @@ export interface WorktimeConfig {
   space_id: string;
   role_name: string;
   branch_ref: string;
+  branch_user_tag?: string;
   branch_default_reviewers: Record<string, string>;
   wechat_config: WechatConfig;
   miss_check_members: Array<{ name: string; erp: string }>;
