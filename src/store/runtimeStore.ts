@@ -710,15 +710,95 @@ export const useMonthlyMissStore = create<MonthlyMissState>((set, get) => ({
   },
 }));
 
+export type WorkCategory = "rd" | "ops";
+
 export interface WorkCheckRowCache {
   card_id: number;
   sprint: string;
+  sprint_id?: number | null;
   code: string;
   name: string;
+  workitem_type?: string;
+  work_category?: WorkCategory;
   declared: number;
+  declared_hours?: number;
+  total_card_declared_hours?: number;
   required: number;
   gap: number;
+  custom_hours?: number;
+  status_name?: string;
+  handler_name?: string;
+  developers?: string;
+  standalone?: boolean;
   [k: string]: unknown;
+}
+
+export interface MonthlyWorkhoursEntry {
+  date: string;
+  hours: number;
+  desc: string;
+}
+
+export interface MonthlyWorkhoursTask {
+  card_id: number;
+  code: string;
+  name: string;
+  sprint: string;
+  sprint_id?: number | null;
+  workitem_type: string;
+  work_category: WorkCategory;
+  status_name?: string;
+  hours: number;
+  days: number;
+  share_pct: number;
+  entry_count: number;
+  dates: string[];
+  entries: MonthlyWorkhoursEntry[];
+}
+
+export interface RatioMetrics {
+  rd_hours: number;
+  ops_hours: number;
+  total_hours: number;
+  rd_days: number;
+  ops_days: number;
+  total_days: number;
+  rd_pct: number;
+  ops_pct: number;
+  rd_target_pct: number;
+  ops_target_pct: number;
+  ratio_status: "balanced" | "need_ops" | "need_rd" | "empty";
+  need_rd_hours: number;
+  need_ops_hours: number;
+  exact_need_rd_hours?: number;
+  exact_need_ops_hours?: number;
+  standard_workdays: number;
+  standard_hours: number;
+  standard_rd_target: number;
+  standard_ops_target: number;
+  standard_rd_gap: number;
+  standard_ops_gap: number;
+}
+
+export interface MonthlyWorkhoursMonth extends RatioMetrics {
+  month: string;
+  reported_days_count: number;
+  task_count: number;
+  entry_count: number;
+  tasks: MonthlyWorkhoursTask[];
+}
+
+export interface MonthlyWorkhoursSummaryCache {
+  erp: string;
+  start_date: string;
+  end_date: string;
+  time_work: number;
+  rd_target_pct: number;
+  ops_target_pct: number;
+  total_entries: number;
+  total_cards: number;
+  summary: RatioMetrics;
+  months: MonthlyWorkhoursMonth[];
 }
 
 export interface DeclarePlanRowCache {
@@ -752,10 +832,12 @@ export interface TeamWorkTimeResultCache {
 export type TeamSortKey = "name" | "total" | "target" | "achieve" | "gap";
 
 export interface WorkReportQueryCache {
+  activeTab: "check" | "monthly";
   startDate: string;
   endDate: string;
   roleName: string;
   sprintFilter: string;
+  categoryFilter: "all" | "rd" | "ops";
   checkRows: WorkCheckRowCache[];
   selectedIds: number[];
   queriedAt: string | null;
@@ -767,6 +849,16 @@ export interface WorkReportQueryCache {
   planEnd: string;
   planRows: DeclarePlanRowCache[];
   planGeneratedAt: string | null;
+  standaloneKeyword: string;
+  standaloneResults: WorkCheckRowCache[];
+  standaloneTotal: number;
+  standaloneDefaultHours: string;
+  monthlyStartDate: string;
+  monthlyEndDate: string;
+  monthlySummary: MonthlyWorkhoursSummaryCache | null;
+  monthlySelectedMonth: string;
+  monthlyQueriedAt: string | null;
+  monthlyQueriedAtMs: number | null;
 }
 
 export interface WorkTeamQueryCache {
@@ -835,10 +927,12 @@ function createDefaultReportCache(): WorkReportQueryCache {
   const month = monthRangeYmd();
   const week = weekRangeYmd();
   return {
+    activeTab: "check",
     startDate: month.start,
     endDate: month.end,
     roleName: "",
     sprintFilter: "all",
+    categoryFilter: "all",
     checkRows: [],
     selectedIds: [],
     queriedAt: null,
@@ -850,6 +944,16 @@ function createDefaultReportCache(): WorkReportQueryCache {
     planEnd: week.end,
     planRows: [],
     planGeneratedAt: null,
+    standaloneKeyword: "",
+    standaloneResults: [],
+    standaloneTotal: 0,
+    standaloneDefaultHours: "7",
+    monthlyStartDate: month.start,
+    monthlyEndDate: month.end,
+    monthlySummary: null,
+    monthlySelectedMonth: "",
+    monthlyQueriedAt: null,
+    monthlyQueriedAtMs: null,
   };
 }
 
@@ -942,6 +1046,7 @@ export const useWorkQueryCacheStore = create<WorkQueryCacheState>((set, get) => 
       report: {
         ...state.report,
         sprintFilter: "all",
+        categoryFilter: "all",
         checkRows: [],
         selectedIds: [],
         queriedAt: null,
@@ -949,6 +1054,12 @@ export const useWorkQueryCacheStore = create<WorkQueryCacheState>((set, get) => 
         queriedRange: "",
         planRows: [],
         planGeneratedAt: null,
+        standaloneResults: [],
+        standaloneTotal: 0,
+        monthlySummary: null,
+        monthlySelectedMonth: "",
+        monthlyQueriedAt: null,
+        monthlyQueriedAtMs: null,
       },
     })),
 

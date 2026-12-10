@@ -91,6 +91,46 @@ pub async fn dispatch(
             let raw = params.get("task_id").map(val_as_str).unwrap_or_default();
             hours::query_task_summary(engine, app, &raw).await
         }
+        "search_standalone_tasks" => {
+            let keyword = params
+                .get("keyword")
+                .or_else(|| params.get("task_id"))
+                .map(val_as_str)
+                .unwrap_or_default();
+            let declare_erp = param_str(&params, "declare_erp").or_else(|| param_str(&params, "erp"));
+            let current_page = params
+                .get("current_page")
+                .and_then(val_as_i64)
+                .unwrap_or(1);
+            let page_size = params
+                .get("page_size")
+                .and_then(val_as_i64)
+                .unwrap_or(10);
+            hours::search_standalone_tasks(
+                engine,
+                app,
+                &keyword,
+                declare_erp,
+                current_page,
+                page_size,
+            )
+            .await
+        }
+        "summarize_monthly_workhours" => {
+            let declare_erp = param_str(&params, "declare_erp").or_else(|| param_str(&params, "erp"));
+            let start_date = param_str(&params, "start_date");
+            let end_date = param_str(&params, "end_date");
+            let rd_ratio = params.get("rd_ratio").and_then(val_as_f64);
+            hours::summarize_monthly_workhours(
+                engine,
+                app,
+                declare_erp,
+                start_date,
+                end_date,
+                rd_ratio,
+            )
+            .await
+        }
         "get_own_workload" => {
             engine.require_logged_in().await?;
             let cid = params
@@ -1839,6 +1879,272 @@ mod tests {
             assert!(eng4.has_cookies().await);
 
             srv.await.unwrap();
+        });
+    }
+
+    #[test]
+    fn test_classify_work_category_and_ratio_metrics() {
+        assert_eq!(hours::classify_work_category(Some(12), "2026年12月迭代", "研发任务"), "rd");
+        assert_eq!(hours::classify_work_category(None, "2026年12月迭代", "需求"), "rd");
+        assert_eq!(hours::classify_work_category(Some(12), "2026年12月迭代", "交办事项"), "ops");
+        assert_eq!(hours::classify_work_category(None, "", "交办事项"), "ops");
+        assert_eq!(hours::classify_work_category(None, "-", "日常运维"), "ops");
+        assert_eq!(hours::classify_work_category(None, "", "研发任务"), "ops");
+
+        // Exact 7:3 balanced
+        let balanced = hours::compute_ratio_metrics(70.0, 30.0, 7.0, 0.7, 22);
+        assert_eq!(balanced["rd_pct"], json!(70.0));
+        assert_eq!(balanced["ops_pct"], json!(30.0));
+        assert_eq!(balanced["ratio_status"], json!("balanced"));
+        assert_eq!(balanced["need_rd_hours"], json!(0.0));
+        assert_eq!(balanced["need_ops_hours"], json!(0.0));
+        assert_eq!(balanced["standard_hours"], json!(154.0));
+        assert_eq!(balanced["standard_rd_target"], json!(107.8));
+        assert_eq!(balanced["standard_ops_target"], json!(46.2));
+
+        // Too much R&D -> need ops (70 * 3/7 - 14 = 16h)
+        let need_ops = hours::compute_ratio_metrics(70.0, 14.0, 7.0, 0.7, 22);
+        assert_eq!(need_ops["ratio_status"], json!("need_ops"));
+        assert_eq!(need_ops["need_ops_hours"], json!(16.0));
+        assert_eq!(need_ops["need_rd_hours"], json!(0.0));
+
+        // Too much Ops -> need R&D (30 * 7/3 - 35 = 35h)
+        let need_rd = hours::compute_ratio_metrics(35.0, 30.0, 7.0, 0.7, 22);
+        assert_eq!(need_rd["ratio_status"], json!("need_rd"));
+        assert_eq!(need_rd["need_rd_hours"], json!(35.0));
+        assert_eq!(need_rd["need_ops_hours"], json!(0.0));
+
+        // Empty
+        let empty = hours::compute_ratio_metrics(0.0, 0.0, 7.0, 0.7, 22);
+        assert_eq!(empty["ratio_status"], json!("empty"));
+        assert_eq!(empty["total_hours"], json!(0.0));
+    }
+
+    #[test]
+    fn test_standalone_task_query_and_monthly_workhours_summary() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let captured_card_list = Arc::new(Mutex::new(Vec::<Value>::new()));
+            let cap_srv = captured_card_list.clone();
+
+            let srv = tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break None;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(pos + 4);
+                        }
+                    };
+                    let Some(hend) = header_end else { continue };
+                    let hdr = String::from_utf8_lossy(&buf[..hend]).to_string();
+                    let req_line = hdr.lines().next().unwrap_or("").trim().to_string();
+                    let mut content_len = 0usize;
+                    for line in hdr.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    while buf.len() < hend + content_len {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body_str =
+                        String::from_utf8_lossy(&buf[hend..hend + content_len]).to_string();
+
+                    let body_json = if req_line.contains("conditionTreeCardList") {
+                        if let Ok(v) = serde_json::from_str::<Value>(&body_str) {
+                            cap_srv.lock().unwrap().push(v);
+                        }
+                        r#"{"code":200,"data":{"total":1,"resultList":[{"id":202,"cardCode":"XA_NOAT-0004819","cardName":"日常运维交办事项","workitemType":{"name":"交办事项","workItemTypeCode":2001},"stageName":"处理中"}]}}"#.to_string()
+                    } else if req_line.contains("cardDetail?id=202") {
+                        r#"{"code":200,"data":{"id":202,"cardCode":"XA_NOAT-0004819","cardName":"日常运维交办事项","sprintId":null,"sprintName":"","workitemType":{"name":"交办事项","workItemTypeCode":2001},"stageName":"处理中","handler":{"name":"王孟"},"developers":[{"name":"王孟"}],"declareHours":[{"erp":"1001","declareHours":7},{"erp":"1001","declareHours":7}]}}"#.to_string()
+                    } else if req_line.contains("cardDetail?id=101") {
+                        r#"{"code":200,"data":{"id":101,"cardCode":"XA_NOAT-0005451","cardName":"合同中心需求开发","sprintId":88,"sprintName":"2026年12月迭代","workitemType":{"name":"研发任务","workItemTypeCode":1001},"stageName":"开发中","handler":{"name":"王孟"},"developers":[{"name":"王孟"}],"declareHours":[]}}"#.to_string()
+                    } else if req_line.contains("ownWorkload?cardId=202") {
+                        r#"{"code":200,"data":{"rows":[]}}"#.to_string()
+                    } else if req_line.contains("/spaces/members") {
+                        r#"{"code":200,"data":[{"name":"王孟","userErp":"1001"}]}"#.to_string()
+                    } else if req_line.contains("/worktime/api/v1/worktime") {
+                        let d_dec1 = calendar::date_str_to_ms("2026-12-01").unwrap();
+                        let d_dec2 = calendar::date_str_to_ms("2026-12-02").unwrap();
+                        let d_dec3 = calendar::date_str_to_ms("2026-12-03").unwrap();
+                        let d_nov5 = calendar::date_str_to_ms("2026-11-05").unwrap();
+                        let d_nov6 = calendar::date_str_to_ms("2026-11-06").unwrap();
+                        if req_line.contains(&calendar::date_str_to_ms("2026-11-01").unwrap().to_string()) {
+                            json!({
+                                "code": 200,
+                                "data": [
+                                    {"fillDate": d_dec1, "hours": 35.0, "cardId": 101, "erp": "1001", "desc": "合同开发1"},
+                                    {"fillDate": d_dec2, "hours": 35.0, "cardId": 101, "erp": "1001", "desc": "合同开发2"},
+                                    {"fillDate": d_dec3, "hours": 30.0, "cardId": 202, "erp": "1001", "desc": "交办运维"},
+                                    {"fillDate": d_nov5, "hours": 70.0, "cardId": 101, "erp": "1001", "desc": "11月迭代开发"},
+                                    {"fillDate": d_nov6, "hours": 14.0, "cardId": 202, "erp": "1001", "desc": "11月交办运维"}
+                                ]
+                            })
+                            .to_string()
+                        } else {
+                            // For generate_declare_plan on 2026-12-01..2026-12-04: empty existing hours
+                            r#"{"code":200,"data":[]}"#.to_string()
+                        }
+                    } else {
+                        r#"{"code":200,"data":{}}"#.to_string()
+                    };
+
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body_json.len(),
+                        body_json
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                }
+            });
+
+            let engine = WorktimeEngine::with_host_and_cookies(
+                &addr.to_string(),
+                26,
+                vec![CookieRec {
+                    name: "SESSION".into(),
+                    value: "sess_v13".into(),
+                    domain: "127.0.0.1".into(),
+                    path: "/".into(),
+                }],
+            );
+            {
+                let mut st = engine.state.write().await;
+                st.current_user = Some(json!({"userErp": "1001", "name": "王孟"}));
+            }
+
+            // 1. Standalone single-task query (exact conditionTreeCardList payload without sprintId/developersList)
+            let search_res = dispatch(
+                &engine,
+                None,
+                "s1",
+                "search_standalone_tasks",
+                json!({
+                    "keyword": "XA_NOAT-0004819",
+                    "declare_erp": "1001",
+                    "current_page": 1,
+                    "page_size": 10
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(search_res["total"], json!(1));
+            let items = search_res["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["code"], json!("XA_NOAT-0004819"));
+            assert_eq!(items[0]["workitem_type"], json!("交办事项"));
+            assert_eq!(items[0]["work_category"], json!("ops"));
+            assert_eq!(items[0]["sprint"], json!(""));
+            assert_eq!(items[0]["declared_hours"], json!(14.0));
+            assert_eq!(items[0]["declared"], json!(2.0));
+            assert_eq!(items[0]["standalone"], json!(true));
+
+            {
+                let sent = captured_card_list.lock().unwrap();
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0]["spaceId"], json!(26));
+                assert_eq!(sent[0]["keyword"], json!("XA_NOAT-0004819"));
+                assert_eq!(sent[0]["pageSize"], json!(10));
+                assert_eq!(sent[0]["currentPage"], json!(1));
+                assert!(sent[0].get("sprintId").is_none());
+                assert!(sent[0].get("developersList").is_none());
+            }
+
+            // 2. Monthly workhours & 7:3 ratio aggregation across Nov & Dec
+            let monthly = dispatch(
+                &engine,
+                None,
+                "m1",
+                "summarize_monthly_workhours",
+                json!({
+                    "declare_erp": "1001",
+                    "start_date": "2026-11-01",
+                    "end_date": "2026-12-31"
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(monthly["total_entries"], json!(5));
+            assert_eq!(monthly["total_cards"], json!(2));
+            assert_eq!(monthly["summary"]["rd_hours"], json!(140.0));
+            assert_eq!(monthly["summary"]["ops_hours"], json!(44.0));
+            assert_eq!(monthly["summary"]["total_hours"], json!(184.0));
+
+            let months = monthly["months"].as_array().unwrap();
+            assert_eq!(months.len(), 2);
+            // Dec 2026 (70h rd : 30h ops = 70% : 30% balanced)
+            assert_eq!(months[0]["month"], json!("2026-12"));
+            assert_eq!(months[0]["rd_hours"], json!(70.0));
+            assert_eq!(months[0]["ops_hours"], json!(30.0));
+            assert_eq!(months[0]["rd_pct"], json!(70.0));
+            assert_eq!(months[0]["ops_pct"], json!(30.0));
+            assert_eq!(months[0]["ratio_status"], json!("balanced"));
+            let dec_tasks = months[0]["tasks"].as_array().unwrap();
+            assert_eq!(dec_tasks.len(), 2);
+            assert_eq!(dec_tasks[0]["code"], json!("XA_NOAT-0005451"));
+            assert_eq!(dec_tasks[0]["work_category"], json!("rd"));
+            assert_eq!(dec_tasks[0]["hours"], json!(70.0));
+            assert_eq!(dec_tasks[1]["code"], json!("XA_NOAT-0004819"));
+            assert_eq!(dec_tasks[1]["work_category"], json!("ops"));
+            assert_eq!(dec_tasks[1]["hours"], json!(30.0));
+
+            // Nov 2026 (70h rd : 14h ops -> need 16h ops)
+            assert_eq!(months[1]["month"], json!("2026-11"));
+            assert_eq!(months[1]["ratio_status"], json!("need_ops"));
+            assert_eq!(months[1]["need_ops_hours"], json!(16.0));
+
+            // 3. Generate declare plan using custom_hours for a 0-gap standalone 交办事项 card
+            let plan = dispatch(
+                &engine,
+                None,
+                "p1",
+                "generate_declare_plan",
+                json!({
+                    "declare_erp": "1001",
+                    "mode": "dynamic",
+                    "start_date": "2026-12-01",
+                    "end_date": "2026-12-04",
+                    "check_items": [{
+                        "card_id": 202,
+                        "code": "XA_NOAT-0004819",
+                        "name": "日常运维交办事项",
+                        "gap": 0.0,
+                        "custom_hours": 14.0
+                    }]
+                }),
+            )
+            .await
+            .unwrap();
+            let plan_rows = plan.as_array().unwrap();
+            assert!(!plan_rows.is_empty());
+            let total_planned: f64 = plan_rows
+                .iter()
+                .filter_map(|r| r.get("hours").and_then(val_as_f64))
+                .sum();
+            assert!((total_planned - 14.0).abs() < 0.01);
+
+            srv.abort();
         });
     }
 }

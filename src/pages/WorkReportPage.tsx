@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
+  BarChart3,
   CheckSquare,
   Clock,
   Copy,
@@ -13,6 +14,7 @@ import {
   GitMerge,
   Loader2,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
@@ -25,9 +27,10 @@ import {
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { DatePicker } from "../components/DatePicker";
+import { MonthlyWorkhoursPanel } from "../components/MonthlyWorkhoursPanel";
 import { WorkloadDetailPanel } from "../components/WorkloadDetailPanel";
 import { api, wtCall } from "../lib/api";
-import { msToYmd } from "../lib/date";
+import { msToYmd, todayYmd } from "../lib/date";
 import { formatRelativeElapsed } from "../lib/lunar";
 import type { TaskSyncItem } from "../lib/types";
 import { fmtTpl, getConst, nowDateTimeStr, sendWechat, ymdToLocalMs } from "../lib/wtx";
@@ -35,11 +38,26 @@ import { useAppStore } from "../store/appStore";
 import {
   useWorkQueryCacheStore,
   type DeclarePlanRowCache,
+  type MonthlyWorkhoursSummaryCache,
+  type MonthlyWorkhoursTask,
+  type WorkCategory,
   type WorkCheckRowCache,
 } from "../store/runtimeStore";
 
 type WorkCheckItem = WorkCheckRowCache;
 type DeclarePlanItem = DeclarePlanRowCache;
+
+function resolveRowCategory(row: WorkCheckItem): WorkCategory {
+  if (row.work_category === "rd" || row.work_category === "ops") {
+    return row.work_category;
+  }
+  const wt = String(row.workitem_type ?? "").trim();
+  if (wt.includes("交办") || wt.includes("运维") || wt.includes("值班") || wt.includes("工单")) {
+    return "ops";
+  }
+  const sp = String(row.sprint ?? "").trim();
+  return sp && sp !== "-" ? "rd" : "ops";
+}
 
 interface SprintItem {
   id: number | string;
@@ -105,9 +123,11 @@ export function WorkReportPage() {
   );
 
   const {
+    activeTab,
     startDate,
     endDate,
     sprintFilter: rawSprintFilter,
+    categoryFilter: rawCategoryFilter,
     checkRows,
     selectedIds,
     queriedAt,
@@ -119,13 +139,27 @@ export function WorkReportPage() {
     planEnd,
     planRows,
     planGeneratedAt,
+    standaloneKeyword,
+    standaloneResults,
+    standaloneTotal,
+    standaloneDefaultHours,
+    monthlyStartDate,
+    monthlyEndDate,
+    monthlySummary,
+    monthlySelectedMonth,
+    monthlyQueriedAt,
+    monthlyQueriedAtMs,
   } = report;
   const roleName = report.roleName || settings?.worktime.role_name || "开发";
   const sprintFilter = rawSprintFilter || "all";
+  const categoryFilter = rawCategoryFilter || "all";
 
   const [searching, setSearching] = useState(false);
+  const [searchingStandalone, setSearchingStandalone] = useState(false);
+  const [loadingMonthly, setLoadingMonthly] = useState(false);
   const [keywordFilter, setKeywordFilter] = useState("");
   const [hoursPerDay, setHoursPerDay] = useState(DEFAULT_HOURS_PER_DAY);
+  const standaloneInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     getConst<number>("TIME_WORK")
@@ -166,13 +200,13 @@ export function WorkReportPage() {
   }, [report.roleName, settings?.worktime.role_name, patchReport]);
 
   useEffect(() => {
-    if (queriedAtMs === null) return;
+    if (queriedAtMs === null && monthlyQueriedAtMs === null) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, [queriedAtMs]);
+  }, [queriedAtMs, monthlyQueriedAtMs]);
 
   useEffect(() => {
     const close = () => setCtxMenu(null);
@@ -208,6 +242,16 @@ export function WorkReportPage() {
     return sprintOptions.some((o) => o.name === sprintFilter) ? sprintFilter : "all";
   }, [sprintFilter, sprintOptions, noSprintCount]);
 
+  const { rdRowCount, opsRowCount } = useMemo(() => {
+    let rd = 0;
+    let ops = 0;
+    for (const r of checkRows) {
+      if (resolveRowCategory(r) === "rd") rd += 1;
+      else ops += 1;
+    }
+    return { rdRowCount: rd, opsRowCount: ops };
+  }, [checkRows]);
+
   const filteredRows = useMemo(() => {
     const kw = keywordFilter.trim().toLowerCase();
     return checkRows.filter((r) => {
@@ -217,25 +261,33 @@ export function WorkReportPage() {
       } else if (effectiveSprintFilter !== "all" && sp !== effectiveSprintFilter) {
         return false;
       }
+      if (categoryFilter !== "all" && resolveRowCategory(r) !== categoryFilter) {
+        return false;
+      }
       if (kw) {
         const codeStr = String(r.code ?? "").toLowerCase();
         const nameStr = String(r.name ?? "").toLowerCase();
         const sprintStr = sp.toLowerCase();
         const idStr = String(r.card_id ?? "").toLowerCase();
+        const typeStr = String(r.workitem_type ?? "").toLowerCase();
         if (
           !codeStr.includes(kw) &&
           !nameStr.includes(kw) &&
           !sprintStr.includes(kw) &&
-          !idStr.includes(kw)
+          !idStr.includes(kw) &&
+          !typeStr.includes(kw)
         ) {
           return false;
         }
       }
       return true;
     });
-  }, [checkRows, effectiveSprintFilter, keywordFilter]);
+  }, [checkRows, effectiveSprintFilter, categoryFilter, keywordFilter]);
 
-  const isFiltered = effectiveSprintFilter !== "all" || Boolean(keywordFilter.trim());
+  const isFiltered =
+    effectiveSprintFilter !== "all" ||
+    categoryFilter !== "all" ||
+    Boolean(keywordFilter.trim());
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
@@ -435,6 +487,269 @@ export function WorkReportPage() {
     }
   };
 
+  const handleStandaloneSearch = async (overrideKeyword?: string) => {
+    if (!user || !declareErp) {
+      toast.error("请先登录 DevOps");
+      return;
+    }
+    const kw = (overrideKeyword ?? standaloneKeyword).trim();
+    if (!kw) {
+      toast.error("请输入任务号、卡片ID或关键词（如 XA_NOAT-0004819）");
+      return;
+    }
+    setSearchingStandalone(true);
+    try {
+      const res = await wtCall<{
+        items?: WorkCheckItem[];
+        total?: number;
+      }>("search_standalone_tasks", {
+        keyword: kw,
+        declare_erp: declareErp,
+        current_page: 1,
+        page_size: 10,
+      });
+      const list = Array.isArray(res?.items) ? res.items : [];
+      const total = typeof res?.total === "number" ? res.total : list.length;
+      patchReport({
+        standaloneKeyword: kw,
+        standaloneResults: list,
+        standaloneTotal: total,
+      });
+      if (list.length === 0) {
+        toast.info(`未查到匹配「${kw}」的任务卡片`);
+      } else {
+        toast.success(`单任务直查命中 ${list.length} 张卡片（总计 ${total}）`);
+      }
+    } catch (e) {
+      toast.error(`单任务查询失败: ${String(e)}`);
+    } finally {
+      setSearchingStandalone(false);
+    }
+  };
+
+  const handleAddStandaloneToTable = async (item: WorkCheckItem) => {
+    const defaultH = Number(standaloneDefaultHours);
+    const fallbackCustomH =
+      Number(item.gap || 0) > 0
+        ? undefined
+        : !Number.isNaN(defaultH) && defaultH > 0
+          ? defaultH
+          : hoursPerDay;
+    const enriched: WorkCheckItem = {
+      ...item,
+      standalone: true,
+      custom_hours:
+        typeof item.custom_hours === "number" && item.custom_hours > 0
+          ? item.custom_hours
+          : fallbackCustomH,
+    };
+
+    patchReport((prev) => {
+      const existsIdx = prev.checkRows.findIndex((r) => r.card_id === enriched.card_id);
+      const nextRows =
+        existsIdx >= 0
+          ? prev.checkRows.map((r, i) => (i === existsIdx ? { ...r, ...enriched } : r))
+          : [enriched, ...prev.checkRows];
+      const nextSelected = prev.selectedIds.includes(enriched.card_id)
+        ? prev.selectedIds
+        : [...prev.selectedIds, enriched.card_id];
+      return {
+        checkRows: nextRows,
+        selectedIds: nextSelected,
+        sprintFilter: "all",
+        categoryFilter: "all",
+      };
+    });
+    toast.success(`已将 ${item.code} 加入工时检查表并勾选`);
+
+    // Best-effort offline task folder sync
+    if (item.code) {
+      try {
+        await tasksSync([
+          {
+            code: item.code,
+            cardId: item.card_id ?? null,
+            name: item.name ?? "",
+            sprint: item.sprint ?? "",
+            sprintStart: "",
+            sprintEnd: "",
+          },
+        ]);
+      } catch {
+        // non-blocking
+      }
+    }
+  };
+
+  const handleQuickPlanStandalone = async (item: WorkCheckItem) => {
+    if (!user || !declareErp) {
+      toast.error("请先登录 DevOps");
+      return;
+    }
+    const defaultH = Number(standaloneDefaultHours);
+    const hasGap = Number(item.gap || 0) > 0;
+    const customH = hasGap
+      ? undefined
+      : !Number.isNaN(defaultH) && defaultH > 0
+        ? defaultH
+        : hoursPerDay;
+    if (!hasGap && (!customH || customH <= 0)) {
+      toast.error("请输入有效的排期工时（如 7）");
+      return;
+    }
+    const fh = Number(fixedHours);
+    setGenerating(true);
+    try {
+      const generated = await wtCall<DeclarePlanItem[]>("generate_declare_plan", {
+        declare_erp: declareErp,
+        mode: planMode,
+        fixed_hours: Number.isNaN(fh) ? 8.0 : fh,
+        start_date: planStart || null,
+        end_date: planEnd || null,
+        check_items: [{ ...item, ...(customH ? { custom_hours: customH } : {}) }],
+      });
+      const normalized = (Array.isArray(generated) ? generated : []).map((p) => ({
+        ...p,
+        exec_status: p.exec_status || "待提报",
+      }));
+      planRef.current = normalized;
+      patchReport({
+        planRows: normalized,
+        planGeneratedAt: nowDateTimeStr(),
+      });
+      toast.success(
+        `已为 ${item.code} 生成 ${normalized.length} 笔提报计划（共 ${normalized.reduce((a, b) => a + Number(b.hours || 0), 0).toFixed(1)}h）`,
+      );
+    } catch (e) {
+      toast.error(`生成排期失败: ${String(e)}`);
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleAppendSinglePlanRow = (item: WorkCheckItem) => {
+    const defaultH = Number(standaloneDefaultHours);
+    const hoursVal =
+      !Number.isNaN(defaultH) && defaultH > 0
+        ? defaultH
+        : Number(item.gap || 0) > 0
+          ? Math.round(Number(item.gap) * hoursPerDay * 10) / 10
+          : hoursPerDay;
+    const dStr = todayYmd();
+    const dMs = ymdToLocalMs(dStr);
+    const newRow: DeclarePlanItem = {
+      declare_date_ms: dMs,
+      card_id: item.card_id,
+      date: dStr,
+      task_id: item.code,
+      hours: hoursVal,
+      desc: `${item.code}-${item.name}`,
+      status: "待填报",
+      task_name: item.name,
+      exec_status: "待提报",
+    };
+    patchReport((prev) => {
+      const next = [newRow, ...prev.planRows];
+      planRef.current = next;
+      return {
+        planRows: next,
+        planGeneratedAt: nowDateTimeStr(),
+      };
+    });
+    toast.success(`已追加 ${item.code} (${hoursVal}h · ${dStr}) 到待提报计划表`);
+  };
+
+  const updateRowCustomHours = (cardId: number, raw: string) => {
+    const parsed = raw.trim() === "" ? undefined : Number(raw);
+    patchReport((prev) => ({
+      checkRows: prev.checkRows.map((r) =>
+        r.card_id === cardId
+          ? {
+              ...r,
+              custom_hours:
+                parsed !== undefined && !Number.isNaN(parsed) && parsed >= 0
+                  ? parsed
+                  : undefined,
+            }
+          : r,
+      ),
+    }));
+  };
+
+  const handleQueryMonthly = async (overrideStart?: string, overrideEnd?: string) => {
+    if (!user || !declareErp) {
+      toast.error("请先登录 DevOps");
+      return;
+    }
+    const sDate = overrideStart ?? monthlyStartDate;
+    const eDate = overrideEnd ?? monthlyEndDate;
+    setLoadingMonthly(true);
+    try {
+      const res = await wtCall<MonthlyWorkhoursSummaryCache>("summarize_monthly_workhours", {
+        declare_erp: declareErp,
+        start_date: sDate || null,
+        end_date: eDate || null,
+        rd_ratio: 0.7,
+      });
+      const fetchedAt = nowDateTimeStr();
+      const fetchedAtMs = Date.now();
+      setNowMs(fetchedAtMs);
+      patchReport((prev) => {
+        const months = Array.isArray(res?.months) ? res.months : [];
+        const keepSelected =
+          prev.monthlySelectedMonth === "all" ||
+          months.some((m) => m.month === prev.monthlySelectedMonth);
+        const firstActive = months.find((m) => m.total_hours > 0)?.month ?? months[0]?.month ?? "";
+        return {
+          monthlyStartDate: sDate,
+          monthlyEndDate: eDate,
+          monthlySummary: res,
+          monthlySelectedMonth: keepSelected ? prev.monthlySelectedMonth : firstActive,
+          monthlyQueriedAt: fetchedAt,
+          monthlyQueriedAtMs: fetchedAtMs,
+        };
+      });
+      const totH = Number(res?.summary?.total_hours ?? 0);
+      const rdP = Number(res?.summary?.rd_pct ?? 0);
+      const opsP = Number(res?.summary?.ops_pct ?? 0);
+      toast.success(
+        `月度汇总完成：合计 ${totH.toFixed(1)}h（研发 ${rdP.toFixed(1)}% : 运维/交办 ${opsP.toFixed(1)}%）`,
+      );
+    } catch (e) {
+      toast.error(`月度报工汇总查询失败: ${String(e)}`);
+    } finally {
+      setLoadingMonthly(false);
+    }
+  };
+
+  const handleQuickJumpOpsFill = (needHours: number) => {
+    const rounded = Math.max(0.5, Math.round(needHours * 2) / 2);
+    patchReport({
+      activeTab: "check",
+      standaloneDefaultHours: String(rounded),
+    });
+    window.setTimeout(() => {
+      standaloneInputRef.current?.focus();
+    }, 80);
+    toast.info(`已为您预填补报工时 ${rounded}h，请输入交办事项编号（如 XA_NOAT-0004819）直查并排期`);
+  };
+
+  const handleInspectMonthlyTask = (task: MonthlyWorkhoursTask) => {
+    if (!task.card_id || task.card_id <= 0) return;
+    void handleOpenWorkload({
+      card_id: task.card_id,
+      sprint: task.sprint,
+      code: task.code,
+      name: task.name,
+      workitem_type: task.workitem_type,
+      work_category: task.work_category,
+      declared: task.days,
+      declared_hours: task.hours,
+      required: 0,
+      gap: 0,
+    });
+  };
+
   const handleGeneratePlan = async (onlySelected: boolean) => {
     if (!user || !declareErp) {
       toast.error("请先登录 DevOps");
@@ -443,6 +758,17 @@ export function WorkReportPage() {
     if (onlySelected && selectedRows.length === 0) {
       toast.error("请先在上方表格中勾选至少 1 张卡片");
       return;
+    }
+    if (onlySelected) {
+      const hasSchedulable = selectedRows.some(
+        (r) => Number(r.gap || 0) > 0 || Number(r.custom_hours || 0) > 0.05,
+      );
+      if (!hasSchedulable) {
+        toast.warning(
+          "所选卡片差额均为 0，请在「需补 / 计划(h)」列填写计划补报小时数后再生成排期",
+        );
+        return;
+      }
     }
     if (!onlySelected && isFiltered && filteredGapRows.length === 0) {
       toast.info("当前筛选范围内没有差额 > 0 的卡片，无需补报");
@@ -556,6 +882,11 @@ export function WorkReportPage() {
 
       toast.success("工时提报执行完成，请核对各行提报状态与日志");
 
+      // Refresh cached monthly 7:3 summary automatically if already queried
+      if (monthlySummary) {
+        void handleQueryMonthly();
+      }
+
       // Optional WeChat notification
       const wx = settings?.worktime.wechat_config;
       if (wx?.enabled && wx?.auto_notify_report) {
@@ -632,6 +963,22 @@ export function WorkReportPage() {
   const totalPlanHours = planRows.reduce((acc, r) => acc + Number(r.hours || 0), 0);
   const elapsedText = formatRelativeElapsed(queriedAtMs, nowMs);
   const isCacheStale = queriedAtMs !== null && nowMs - queriedAtMs > 60 * 60 * 1000;
+  const currentMonthKey = todayYmd().slice(0, 7);
+  const currentMonthRatio = useMemo(() => {
+    if (!monthlySummary) return null;
+    return (
+      monthlySummary.months.find((m) => m.month === currentMonthKey) ??
+      monthlySummary.months[0] ??
+      null
+    );
+  }, [monthlySummary, currentMonthKey]);
+
+  const handleSwitchTab = (next: "check" | "monthly") => {
+    patchReport({ activeTab: next });
+    if (next === "monthly" && user && declareErp && !monthlySummary && !loadingMonthly) {
+      void handleQueryMonthly();
+    }
+  };
 
   return (
     <div className="space-y-5 pb-6">
@@ -639,17 +986,64 @@ export function WorkReportPage() {
         <div>
           <h1 className="text-xl font-bold text-gray-900">填报与检查</h1>
           <p className="mt-0.5 text-xs text-gray-500">
-            一键检查 DevOps 卡片应填/已填工时差额，支持按迭代筛选任务、自动同步离线台账并批量提报工时。
+            支持迭代工时检查、单任务不限迭代直查（含交办事项），以及按月报工汇总与研发/运维 7:3 工时配比分析。
           </p>
         </div>
-        {checkRows.length > 0 && (
-          <div
-            className={`lw-nums flex flex-wrap items-center gap-3 rounded-xl border px-3.5 py-2 text-xs ${
-              totalRatioInfo.isLow
-                ? "border-rose-200 bg-rose-50/50"
-                : "border-gray-200 bg-white"
+
+        {/* 视图切换 */}
+        <div className="inline-flex items-center rounded-2xl border border-slate-200 bg-slate-100/80 p-1 text-xs">
+          <button
+            type="button"
+            onClick={() => handleSwitchTab("check")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 font-medium transition ${
+              activeTab === "check"
+                ? "bg-white text-blue-700 shadow-sm"
+                : "text-slate-600 hover:text-slate-900"
             }`}
           >
+            <CheckSquare className="h-3.5 w-3.5" />
+            <span>工时检查与填报</span>
+            {checkRows.length > 0 && (
+              <span className="lw-nums rounded-full bg-blue-100 px-1.5 py-0.2 font-mono text-[10px] text-blue-700">
+                {checkRows.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSwitchTab("monthly")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 font-medium transition ${
+              activeTab === "monthly"
+                ? "bg-white text-blue-700 shadow-sm"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+            <span>月度汇总 · 7:3 比例</span>
+            {currentMonthRatio && currentMonthRatio.total_hours > 0 && (
+              <span
+                className={`lw-nums rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold ${
+                  currentMonthRatio.ratio_status === "balanced"
+                    ? "bg-emerald-100 text-emerald-700"
+                    : "bg-violet-100 text-violet-700"
+                }`}
+              >
+                {currentMonthRatio.rd_pct.toFixed(0)}:{currentMonthRatio.ops_pct.toFixed(0)}
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {activeTab === "check" && checkRows.length > 0 && (
+        <div
+          className={`lw-nums flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2 text-xs ${
+            totalRatioInfo.isLow
+              ? "border-rose-200 bg-rose-50/50"
+              : "border-gray-200 bg-white"
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-3">
             {effectiveSprintFilter !== "all" && (
               <>
                 <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
@@ -706,8 +1100,25 @@ export function WorkReportPage() {
               )}
             </span>
           </div>
-        )}
-      </div>
+          {currentMonthRatio && currentMonthRatio.total_hours > 0 && (
+            <button
+              type="button"
+              onClick={() => handleSwitchTab("monthly")}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50/70 px-2.5 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-100"
+            >
+              <span>
+                {currentMonthRatio.month} 研运比 {currentMonthRatio.rd_pct.toFixed(1)}% :{" "}
+                {currentMonthRatio.ops_pct.toFixed(1)}%
+              </span>
+              {currentMonthRatio.ratio_status === "need_ops" && (
+                <span className="rounded bg-violet-200/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold">
+                  补运维 +{currentMonthRatio.need_ops_hours.toFixed(1)}h
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+      )}
 
       {!user && (
         <div className="flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
@@ -717,6 +1128,28 @@ export function WorkReportPage() {
           </span>
         </div>
       )}
+
+      {activeTab === "monthly" ? (
+        <MonthlyWorkhoursPanel
+          userLoggedIn={Boolean(user)}
+          loading={loadingMonthly}
+          hoursPerDay={hoursPerDay}
+          startDate={monthlyStartDate}
+          endDate={monthlyEndDate}
+          summaryData={monthlySummary}
+          selectedMonth={monthlySelectedMonth}
+          queriedAt={monthlyQueriedAt}
+          queriedAtMs={monthlyQueriedAtMs}
+          nowMs={nowMs}
+          onChangeRange={(s, e) => patchReport({ monthlyStartDate: s, monthlyEndDate: e })}
+          onSelectMonth={(m) => patchReport({ monthlySelectedMonth: m })}
+          onQuery={(s, e) => void handleQueryMonthly(s, e)}
+          onQuickJumpOpsFill={handleQuickJumpOpsFill}
+          onInspectTask={handleInspectMonthlyTask}
+          onOpenFlow={(code) => navigate(`/work/flow?code=${encodeURIComponent(code)}`)}
+        />
+      ) : (
+        <>
 
       {/* 搜索条件栏 */}
       <section className="rounded-2xl border border-gray-200 bg-white p-4">
@@ -812,6 +1245,195 @@ export function WorkReportPage() {
             </div>
           )}
         </div>
+      </section>
+
+      {/* 单任务直查（不限迭代 · 支持交办事项等独立任务） */}
+      <section className="rounded-2xl border border-violet-200/80 bg-gradient-to-br from-violet-50/40 via-white to-white p-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="flex min-w-0 flex-1 flex-wrap items-end gap-3">
+            <div className="min-w-[260px] flex-1">
+              <span className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-violet-800">
+                <Search className="h-3.5 w-3.5 text-violet-600" />
+                <span>单任务直查（不限迭代 · 支持交办事项 / 运维任务）</span>
+              </span>
+              <input
+                ref={standaloneInputRef}
+                type="text"
+                value={standaloneKeyword}
+                onChange={(e) => patchReport({ standaloneKeyword: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && user && !searchingStandalone) {
+                    void handleStandaloneSearch();
+                  }
+                }}
+                placeholder="输入任务编号或关键词，例如 XA_NOAT-0004819（不关联迭代也能直接查询与报工）"
+                className="w-full rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none"
+              />
+            </div>
+
+            <label className="block">
+              <span className="text-[11px] font-medium text-slate-500">默认补报(h)</span>
+              <input
+                type="number"
+                step="0.5"
+                min="0.5"
+                max="120"
+                value={standaloneDefaultHours}
+                onChange={(e) => patchReport({ standaloneDefaultHours: e.target.value })}
+                title="交办事项等无分配工作量（差额为 0）任务一键排期或追加计划时使用的默认工时"
+                className="mt-1 block w-24 rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-violet-500 focus:outline-none"
+              />
+            </label>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!user || searchingStandalone || executing}
+                onClick={() => void handleStandaloneSearch()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-medium text-white shadow-sm hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {searchingStandalone ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Search className="h-3.5 w-3.5" />
+                )}
+                <span>{searchingStandalone ? "查询中..." : "单任务直查"}</span>
+              </button>
+              {standaloneResults.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => patchReport({ standaloneResults: [], standaloneTotal: 0 })}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-medium text-slate-500 hover:bg-slate-50"
+                >
+                  <X className="h-3 w-3" />
+                  <span>收起结果</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {standaloneResults.length > 0 && (
+          <div className="mt-3 overflow-hidden rounded-xl border border-violet-200/70 bg-white">
+            <div className="flex items-center justify-between border-b border-violet-100 bg-violet-50/50 px-3 py-1.5 text-[11px] text-violet-800">
+              <span>
+                直查结果：命中 <strong>{standaloneResults.length}</strong> 张卡片
+                {standaloneTotal > standaloneResults.length ? `（总计 ${standaloneTotal}）` : ""}
+              </span>
+              <span className="text-violet-600">
+                可直接加入下方检查表、按默认工时一键排期或追加单笔到待提报计划
+              </span>
+            </div>
+            <div className="divide-y divide-slate-100">
+              {standaloneResults.map((item) => {
+                const cat = resolveRowCategory(item);
+                const isOps = cat === "ops";
+                const declaredH =
+                  typeof item.declared_hours === "number"
+                    ? item.declared_hours
+                    : Number(item.declared || 0) * hoursPerDay;
+                const inCheckTable = checkRows.some((r) => r.card_id === item.card_id);
+                return (
+                  <div
+                    key={item.card_id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50/70"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                            isOps
+                              ? "bg-violet-100 text-violet-700"
+                              : "bg-blue-100 text-blue-700"
+                          }`}
+                        >
+                          {isOps ? "运维·交办" : "研发·迭代"}
+                        </span>
+                        {item.workitem_type && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
+                            {item.workitem_type}
+                          </span>
+                        )}
+                        <span className="font-mono font-semibold text-blue-700">{item.code}</span>
+                        <span className="truncate font-medium text-slate-800" title={item.name}>
+                          {item.name}
+                        </span>
+                      </div>
+                      <div className="lw-nums flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                        <span>ID: {item.card_id}</span>
+                        <span>迭代: {item.sprint || "无迭代"}</span>
+                        {item.status_name && <span>状态: {item.status_name}</span>}
+                        <span>
+                          本人已报:{" "}
+                          <strong className="font-mono text-emerald-700">
+                            {declaredH.toFixed(1)}h ({Number(item.declared || 0).toFixed(2)}d)
+                          </strong>
+                        </span>
+                        {Number(item.required || 0) > 0 && (
+                          <span>
+                            应填: <strong className="font-mono">{Number(item.required).toFixed(2)}d</strong> · 差额:{" "}
+                            <strong className="font-mono text-amber-700">
+                              {Number(item.gap || 0).toFixed(2)}d
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleAddStandaloneToTable(item)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>{inCheckTable ? "更新表内行" : "加入检查表"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={generating || executing}
+                        onClick={() => void handleQuickPlanStandalone(item)}
+                        title="按差额或默认补报工时，在下方填报日期区间自动避开节假日排期"
+                        className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-100 disabled:opacity-40"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>一键排期</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={executing}
+                        onClick={() => handleAppendSinglePlanRow(item)}
+                        title="直接追加一条今日填报记录到待提报计划表，可手动改日期和工时"
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>+1笔计划</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenWorkload(item)}
+                        title="查看工作量明细"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                      >
+                        <Eye className="h-3 w-3" />
+                        <span>明细</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/work/flow?code=${encodeURIComponent(item.code)}`)}
+                        title="跳转状态流转"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                      >
+                        <Workflow className="h-3 w-3 text-indigo-600" />
+                        <span>流转</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 上半区：工时查询结果表 */}
@@ -962,6 +1584,31 @@ export function WorkReportPage() {
                   )}
                 </select>
 
+                <div className="inline-flex items-center gap-1">
+                  {(
+                    [
+                      { key: "all", label: `全类 (${checkRows.length})` },
+                      { key: "rd", label: `研发·迭代 (${rdRowCount})` },
+                      { key: "ops", label: `运维·交办 (${opsRowCount})` },
+                    ] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat.key}
+                      type="button"
+                      onClick={() => patchReport({ categoryFilter: cat.key })}
+                      className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                        categoryFilter === cat.key
+                          ? cat.key === "ops"
+                            ? "border-violet-300 bg-violet-600 text-white"
+                            : "border-blue-300 bg-blue-600 text-white"
+                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+
                 <div className="relative">
                   <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                   <input
@@ -978,6 +1625,7 @@ export function WorkReportPage() {
                     type="button"
                     onClick={() => {
                       setSprintFilter("all");
+                      patchReport({ categoryFilter: "all" });
                       setKeywordFilter("");
                     }}
                     className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
@@ -1097,6 +1745,7 @@ export function WorkReportPage() {
                     className="h-3.5 w-3.5 rounded border-gray-300 text-blue-600"
                   />
                 </th>
+                <th className="px-3 py-2">类别</th>
                 <th className="px-3 py-2">迭代</th>
                 <th className="px-3 py-2">卡片ID</th>
                 <th className="px-3 py-2">卡片编号</th>
@@ -1107,9 +1756,9 @@ export function WorkReportPage() {
                 <th className="px-3 py-2 text-right">占比</th>
                 <th
                   className="px-3 py-2 text-right"
-                  title="按每天 7 小时折算：低于 65% 卡片达到 >65% 至少需补充的小时数"
+                  title="低于 65% 卡片显示需补小时数；无工作量/交办事项卡片可直接输入计划填报工时(h)"
                 >
-                  需补(h)
+                  需补 / 计划(h)
                 </th>
                 <th className="px-3 py-2 text-center">操作</th>
               </tr>
@@ -1117,20 +1766,22 @@ export function WorkReportPage() {
             <tbody className="divide-y divide-gray-100">
               {checkRows.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="py-10 text-center text-gray-400">
-                    暂无工时查询结果，请点击上方「搜索工时情况」。
+                  <td colSpan={12} className="py-10 text-center text-gray-400">
+                    暂无工时查询结果，请点击上方「搜索工时情况」或使用「单任务直查」添加任务。
                   </td>
                 </tr>
               ) : filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="py-10 text-center text-gray-400">
-                    当前筛选条件下暂无匹配卡片，可切换迭代或点击「重置筛选」。
+                  <td colSpan={12} className="py-10 text-center text-gray-400">
+                    当前筛选条件下暂无匹配卡片，可切换迭代、类别或点击「重置筛选」。
                   </td>
                 </tr>
               ) : (
                 filteredRows.map((row) => {
                   const selected = selectedIdSet.has(row.card_id);
                   const rowSprint = String(row.sprint ?? "").trim();
+                  const rowCat = resolveRowCategory(row);
+                  const isOps = rowCat === "ops";
                   const declaredNum = Number(row.declared ?? 0);
                   const requiredNum = Number(row.required ?? 0);
                   const gapNum = Number(row.gap ?? 0);
@@ -1152,7 +1803,9 @@ export function WorkReportPage() {
                             ? "bg-rose-50/85 hover:bg-rose-100/70"
                             : hasGap
                               ? "bg-amber-50/75 hover:bg-amber-100/60"
-                              : "bg-white hover:bg-gray-50"
+                              : isOps
+                                ? "bg-violet-50/35 hover:bg-violet-50/70"
+                                : "bg-white hover:bg-gray-50"
                       }`}
                     >
                       <td
@@ -1165,6 +1818,18 @@ export function WorkReportPage() {
                           onChange={() => toggleRow(row.card_id)}
                           className="h-3.5 w-3.5 rounded border-gray-300 text-blue-600"
                         />
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        <span
+                          title={row.workitem_type || (isOps ? "交办事项/运维工时" : "迭代研发工时")}
+                          className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                            isOps
+                              ? "bg-violet-100 text-violet-700"
+                              : "bg-blue-100 text-blue-700"
+                          }`}
+                        >
+                          {isOps ? "运维·交办" : "研发·迭代"}
+                        </span>
                       </td>
                       <td
                         className="whitespace-nowrap px-3 py-2 text-gray-600"
@@ -1243,9 +1908,27 @@ export function WorkReportPage() {
                           </span>
                         )}
                       </td>
-                      <td className="lw-nums whitespace-nowrap px-3 py-2 text-right font-mono">
-                        {ratioInfo.pct === null ? (
-                          <span className="text-slate-400">-</span>
+                      <td
+                        className="lw-nums whitespace-nowrap px-3 py-2 text-right font-mono"
+                        onClick={(e) => {
+                          if (!hasGap) e.stopPropagation();
+                        }}
+                      >
+                        {!hasGap ? (
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <input
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              max="200"
+                              value={row.custom_hours ?? ""}
+                              placeholder="自定义"
+                              onChange={(e) => updateRowCustomHours(row.card_id, e.target.value)}
+                              title="无工作量差额（如交办事项）可直接填写需补报小时数，勾选后点击「基于选中生成」"
+                              className="w-16 rounded-md border border-violet-200 bg-white px-1.5 py-0.5 text-right font-mono text-[11px] text-violet-700 focus:border-violet-500 focus:outline-none"
+                            />
+                            <span className="text-[10px] text-slate-400">h</span>
+                          </div>
                         ) : ratioInfo.isLow ? (
                           <span
                             className="inline-flex items-center rounded bg-rose-100 px-1.5 py-0.5 text-[11px] font-semibold text-rose-700"
@@ -1293,27 +1976,6 @@ export function WorkReportPage() {
           </table>
         </div>
       </section>
-
-      {/* 工作量明细可视化面板 */}
-      {workloadPanel && (
-        <div ref={workloadPanelRef}>
-          <WorkloadDetailPanel
-            cardCode={workloadPanel.row.code}
-            cardName={workloadPanel.row.name}
-            cardId={workloadPanel.row.card_id}
-            currentUserErp={declareErp}
-            loading={workloadPanel.loading}
-            error={workloadPanel.error}
-            own={workloadPanel.own}
-            actual={workloadPanel.actual}
-            detailRaw={workloadPanel.detailRaw}
-            fallbackDeclaredDays={Number(workloadPanel.row.declared ?? 0)}
-            fallbackRequiredDays={Number(workloadPanel.row.required ?? 0)}
-            onRefresh={() => void handleOpenWorkload(workloadPanel.row)}
-            onClose={() => setWorkloadPanel(null)}
-          />
-        </div>
-      )}
 
       {/* 生成提报计划控制栏 */}
       <section className="rounded-2xl border border-gray-200 bg-white p-4">
@@ -1546,6 +2208,29 @@ export function WorkReportPage() {
           </table>
         </div>
       </section>
+        </>
+      )}
+
+      {/* 工作量明细可视化面板（检查页与月度汇总页共用） */}
+      {workloadPanel && (
+        <div ref={workloadPanelRef}>
+          <WorkloadDetailPanel
+            cardCode={workloadPanel.row.code}
+            cardName={workloadPanel.row.name}
+            cardId={workloadPanel.row.card_id}
+            currentUserErp={declareErp}
+            loading={workloadPanel.loading}
+            error={workloadPanel.error}
+            own={workloadPanel.own}
+            actual={workloadPanel.actual}
+            detailRaw={workloadPanel.detailRaw}
+            fallbackDeclaredDays={Number(workloadPanel.row.declared ?? 0)}
+            fallbackRequiredDays={Number(workloadPanel.row.required ?? 0)}
+            onRefresh={() => void handleOpenWorkload(workloadPanel.row)}
+            onClose={() => setWorkloadPanel(null)}
+          />
+        </div>
+      )}
 
       {/* 单行右键菜单 */}
       {ctxMenu && (

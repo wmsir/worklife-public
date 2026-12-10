@@ -1,7 +1,7 @@
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate};
 use regex::Regex;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::AppHandle;
@@ -22,6 +22,276 @@ use super::constants::SPACE_INDENT;
 fn log_line(app: Option<&AppHandle>, msg: impl Into<String>) {
     if let Some(a) = app {
         emit_app_log(a, msg.into());
+    }
+}
+
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+pub fn extract_sprint_info(val: &Value) -> (Option<i64>, String) {
+    let sprint_id = val
+        .get("sprintId")
+        .or_else(|| val.get("iterationId"))
+        .or_else(|| val.get("sprint").and_then(|s| s.get("id")))
+        .and_then(val_as_i64)
+        .filter(|&id| id > 0);
+    let raw_name = val
+        .get("sprintName")
+        .or_else(|| val.get("iterationName"))
+        .or_else(|| val.get("sprint").and_then(|s| s.get("name")))
+        .or_else(|| val.get("sprint").filter(|s| s.is_string()))
+        .map(val_as_str)
+        .unwrap_or_default();
+    let trimmed = raw_name.trim();
+    let sprint_name = if trimmed.is_empty()
+        || trimmed == "-"
+        || trimmed == "无"
+        || trimmed == "未分配"
+        || trimmed == "未分配迭代"
+    {
+        String::new()
+    } else {
+        trimmed.to_string()
+    };
+    (sprint_id, sprint_name)
+}
+
+pub fn extract_workitem_type_name(val: &Value) -> String {
+    let candidates = [
+        val.get("workitemType").and_then(|w| {
+            w.get("name")
+                .or_else(|| w.get("workitemTypeName"))
+                .or_else(|| w.get("workItemTypeName"))
+        }),
+        val.get("workitemTypeName"),
+        val.get("workItemTypeName"),
+        val.get("spaceWorkitemTypeName"),
+        val.get("cardTypeName"),
+        val.get("typeName"),
+        val.get("workitemType").filter(|w| w.is_string()),
+        val.get("type").filter(|w| w.is_string()),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        let s = val_as_str(cand);
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && trimmed != "-" {
+            return trimmed.to_string();
+        }
+    }
+    String::new()
+}
+
+pub fn extract_workitem_type_code(val: &Value) -> Option<i64> {
+    val.get("workitemType")
+        .and_then(|w| {
+            w.get("workItemTypeCode")
+                .or_else(|| w.get("workitemTypeCode"))
+                .or_else(|| w.get("code"))
+        })
+        .or_else(|| val.get("workItemTypeCode"))
+        .or_else(|| val.get("workitemTypeCode"))
+        .or_else(|| val.get("spaceWorkitemTypeCode"))
+        .and_then(val_as_i64)
+}
+
+/// Classify a task/worktime entry into `"rd"` (研发工时: 迭代任务) or `"ops"` (运维工时: 交办事项/非迭代任务).
+pub fn classify_work_category(
+    sprint_id: Option<i64>,
+    sprint_name: &str,
+    workitem_type_name: &str,
+) -> &'static str {
+    let wt = workitem_type_name.trim();
+    if wt.contains("交办")
+        || wt.contains("运维")
+        || wt.contains("值班")
+        || wt.contains("工单")
+    {
+        return "ops";
+    }
+    let sp = sprint_name.trim();
+    let has_sprint = sprint_id.map(|id| id > 0).unwrap_or(false)
+        || (!sp.is_empty() && sp != "-" && sp != "无" && sp != "未分配" && sp != "未分配迭代");
+    if has_sprint {
+        "rd"
+    } else {
+        "ops"
+    }
+}
+
+pub fn compute_ratio_metrics(
+    rd_hours: f64,
+    ops_hours: f64,
+    time_work: f64,
+    rd_target_ratio: f64,
+    standard_workdays: usize,
+) -> Value {
+    let tw = time_work.max(0.1);
+    let rd_ratio = rd_target_ratio.clamp(0.1, 0.9);
+    let ops_ratio = 1.0 - rd_ratio;
+    let rd_target_pct = round1(rd_ratio * 100.0);
+    let ops_target_pct = round1(100.0 - rd_target_pct);
+
+    let rd_h = round2(rd_hours.max(0.0));
+    let ops_h = round2(ops_hours.max(0.0));
+    let total_h = round2(rd_h + ops_h);
+
+    let (rd_pct, ops_pct) = if total_h > 0.001 {
+        let rp = round1(rd_h / total_h * 100.0);
+        (rp, round1((100.0 - rp).max(0.0)))
+    } else {
+        (0.0, 0.0)
+    };
+
+    let exact_need_ops = (rd_h * (ops_ratio / rd_ratio) - ops_h).max(0.0);
+    let exact_need_rd = (ops_h * (rd_ratio / ops_ratio) - rd_h).max(0.0);
+
+    let tolerance_pct = 3.0;
+    let (ratio_status, need_rd_hours, need_ops_hours) = if total_h <= 0.001 {
+        ("empty", 0.0, 0.0)
+    } else if rd_pct > rd_target_pct + tolerance_pct {
+        ("need_ops", 0.0, round1(exact_need_ops))
+    } else if rd_pct < rd_target_pct - tolerance_pct {
+        ("need_rd", round1(exact_need_rd), 0.0)
+    } else {
+        ("balanced", 0.0, 0.0)
+    };
+
+    let standard_hours = round1(standard_workdays as f64 * tw);
+    let standard_rd_target = round1(standard_hours * rd_ratio);
+    let standard_ops_target = round1(standard_hours * ops_ratio);
+    let standard_rd_gap = round1((standard_rd_target - rd_h).max(0.0));
+    let standard_ops_gap = round1((standard_ops_target - ops_h).max(0.0));
+
+    json!({
+        "rd_hours": rd_h,
+        "ops_hours": ops_h,
+        "total_hours": total_h,
+        "rd_days": round2(rd_h / tw),
+        "ops_days": round2(ops_h / tw),
+        "total_days": round2(total_h / tw),
+        "rd_pct": rd_pct,
+        "ops_pct": ops_pct,
+        "rd_target_pct": rd_target_pct,
+        "ops_target_pct": ops_target_pct,
+        "ratio_status": ratio_status,
+        "need_rd_hours": need_rd_hours,
+        "need_ops_hours": need_ops_hours,
+        "exact_need_rd_hours": round1(exact_need_rd),
+        "exact_need_ops_hours": round1(exact_need_ops),
+        "standard_workdays": standard_workdays,
+        "standard_hours": standard_hours,
+        "standard_rd_target": standard_rd_target,
+        "standard_ops_target": standard_ops_target,
+        "standard_rd_gap": standard_rd_gap,
+        "standard_ops_gap": standard_ops_gap,
+    })
+}
+
+fn count_month_workdays(year: i32, month: u32) -> usize {
+    let max_d = days_in_month(year, month);
+    let mut cnt = 0usize;
+    for d in 1..=max_d {
+        if let Some(dt) = NaiveDate::from_ymd_opt(year, month, d) {
+            let info = get_day_info(dt);
+            if info
+                .get("is_workday")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+            {
+                cnt += 1;
+            }
+        }
+    }
+    cnt
+}
+
+fn parse_worktime_entry_date(item: &Value) -> Option<String> {
+    let candidates = [
+        item.get("fillDate"),
+        item.get("declareDate"),
+        item.get("date"),
+        item.get("workDate"),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        if cand.is_null() {
+            continue;
+        }
+        if let Some(ms) = val_as_i64(cand) {
+            if ms > 100_000_000_000 {
+                if let Some(ymd) = ms_to_local_ymd(ms) {
+                    return Some(ymd);
+                }
+            }
+        }
+        let s = val_as_str(cand);
+        let trimmed = s.trim();
+        if trimmed.len() >= 10 {
+            let prefix = &trimmed[..10];
+            if NaiveDate::parse_from_str(prefix, "%Y-%m-%d").is_ok() {
+                return Some(prefix.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_developers_str(val: &Value) -> String {
+    let mut devs = Vec::new();
+    if let Some(arr) = val.get("developers").and_then(|v| v.as_array()) {
+        for d in arr {
+            if let Some(s) = d.as_str() {
+                if !s.trim().is_empty() {
+                    devs.push(s.trim().to_string());
+                }
+            } else {
+                let s = d
+                    .get("name")
+                    .or_else(|| d.get("userName"))
+                    .or_else(|| d.get("erp"))
+                    .map(val_as_str)
+                    .unwrap_or_default();
+                if !s.trim().is_empty() {
+                    devs.push(s.trim().to_string());
+                }
+            }
+        }
+    }
+    if devs.is_empty() {
+        val.get("developerName")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("-")
+            .to_string()
+    } else {
+        devs.join(", ")
+    }
+}
+
+fn extract_handler_name(val: &Value) -> String {
+    if let Some(obj) = val.get("handler").and_then(|v| v.as_object()) {
+        obj.get("name")
+            .or_else(|| obj.get("userName"))
+            .or_else(|| obj.get("erp"))
+            .map(val_as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "-".to_string())
+    } else if let Some(s) = val.get("handler").and_then(|v| v.as_str()) {
+        if s.trim().is_empty() {
+            "-".to_string()
+        } else {
+            s.trim().to_string()
+        }
+    } else {
+        val.get("handlerName")
+            .map(val_as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "-".to_string())
     }
 }
 
@@ -424,6 +694,57 @@ pub async fn get_sprints(
         .unwrap_or_default())
 }
 
+pub async fn search_cards_page(
+    engine: &WorktimeEngine,
+    app: Option<&AppHandle>,
+    task_id: Option<&str>,
+    developers_list: &[String],
+    sprint_id: Option<i64>,
+    current_page: i64,
+    page_size: Option<i64>,
+) -> Result<(Vec<Value>, i64), String> {
+    let cfg = engine.api_config().await;
+    let effective_page_size = page_size
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| cfg.rules.card_page_size.max(1));
+    let mut map = Map::new();
+    map.insert("spaceId".to_string(), json!(cfg.space_id));
+    if let Some(sp_id) = sprint_id {
+        map.insert("sprintId".to_string(), json!(sp_id));
+    }
+    map.insert("handlers".to_string(), json!([]));
+    map.insert("spaceWorkitemTypeCodes".to_string(), json!([]));
+    map.insert("keyword".to_string(), json!(task_id.unwrap_or("")));
+    map.insert("cardStates".to_string(), json!([]));
+    map.insert("orderField".to_string(), json!("id"));
+    map.insert("orderType".to_string(), json!("desc"));
+    map.insert("workitemTypeCodes".to_string(), json!([]));
+    if !developers_list.is_empty() {
+        map.insert("developersList".to_string(), json!(developers_list));
+    }
+    map.insert("currentPage".to_string(), json!(current_page.max(1)));
+    map.insert("pageSize".to_string(), json!(effective_page_size));
+    let payload = Value::Object(map);
+
+    let (_, body) = engine
+        .call_endpoint_json(app, "card_list", &[], None, Some(&payload), false, 15)
+        .await?;
+    let data = body.get("data").unwrap_or(&Value::Null);
+    let list = data
+        .get("resultList")
+        .or_else(|| data.get("list"))
+        .or_else(|| data.get("rows"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let total = data
+        .get("total")
+        .or_else(|| data.get("totalCount"))
+        .and_then(val_as_i64)
+        .unwrap_or(list.len() as i64);
+    Ok((list, total))
+}
+
 pub async fn search_cards_raw(
     engine: &WorktimeEngine,
     app: Option<&AppHandle>,
@@ -431,31 +752,213 @@ pub async fn search_cards_raw(
     developers_list: &[String],
     sprint_id: Option<i64>,
 ) -> Result<Vec<Value>, String> {
-    let cfg = engine.api_config().await;
-    let page_size = cfg.rules.card_page_size.max(1);
-    let payload = json!({
-        "spaceId": cfg.space_id,
-        "sprintId": sprint_id.map(Value::from).unwrap_or(Value::Null),
-        "handlers": [],
-        "spaceWorkitemTypeCodes": [],
-        "keyword": task_id.unwrap_or(""),
-        "cardStates": [],
-        "orderField": "id",
-        "orderType": "desc",
-        "workitemTypeCodes": [],
-        "developersList": developers_list,
-        "currentPage": 1,
-        "pageSize": page_size,
-    });
-    let (_, body) = engine
-        .call_endpoint_json(app, "card_list", &[], None, Some(&payload), false, 15)
-        .await?;
-    Ok(body
-        .get("data")
-        .and_then(|d| d.get("resultList"))
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default())
+    let (list, _) = search_cards_page(engine, app, task_id, developers_list, sprint_id, 1, None).await?;
+    Ok(list)
+}
+
+pub async fn search_standalone_tasks(
+    engine: &WorktimeEngine,
+    app: Option<&AppHandle>,
+    keyword: &str,
+    declare_erp: Option<&str>,
+    current_page: i64,
+    page_size: i64,
+) -> Result<Value, String> {
+    engine.require_logged_in().await?;
+    let kw = keyword.trim();
+    if kw.is_empty() {
+        return Err("请输入任务号、卡片ID或名称关键词".to_string());
+    }
+    let clean_erp = match declare_erp {
+        Some(e) if !e.trim().is_empty() => resolve_member_erp(engine, app, e).await,
+        _ => String::new(),
+    };
+    let eff_page = current_page.max(1);
+    let eff_size = page_size.clamp(1, 50);
+
+    log_line(
+        app,
+        format!("🔍 正在按条件直查单个任务（不限迭代）：keyword=\"{kw}\" (page={eff_page}, size={eff_size})..."),
+    );
+
+    let (mut result_list, mut total) =
+        search_cards_page(engine, app, Some(kw), &[], None, eff_page, Some(eff_size)).await?;
+
+    if result_list.is_empty() && kw.chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(num_id) = kw.parse::<i64>() {
+            if let Ok(detail) = get_card_detail(engine, app, num_id, false).await {
+                if detail.get("id").is_some() || detail.get("cardName").is_some() {
+                    result_list.push(detail);
+                    total = 1;
+                }
+            }
+        }
+    }
+
+    let rules = engine.rules().await;
+    let time_work = rules.time_work.max(0.1);
+    let sem = Arc::new(Semaphore::new(5));
+    let mut js = JoinSet::new();
+
+    for (idx, card) in result_list.into_iter().enumerate() {
+        let Some(cid) = card.get("id").and_then(val_as_i64) else {
+            continue;
+        };
+        let eng = engine.clone();
+        let app_c = app.cloned();
+        let erp_c = clean_erp.clone();
+        let sem_c = sem.clone();
+        js.spawn(async move {
+            let _permit = sem_c.acquire().await;
+            let detail = get_card_detail(&eng, app_c.as_ref(), cid, false)
+                .await
+                .unwrap_or_else(|_| card.clone());
+            let workdays = if erp_c.is_empty() {
+                0.0
+            } else {
+                get_workload_days(&eng, app_c.as_ref(), cid, &erp_c)
+                    .await
+                    .unwrap_or(0.0)
+            };
+
+            let (det_sp_id, det_sp_name) = extract_sprint_info(&detail);
+            let (card_sp_id, card_sp_name) = extract_sprint_info(&card);
+            let sprint_id = det_sp_id.or(card_sp_id);
+            let sprint = if !det_sp_name.is_empty() {
+                det_sp_name
+            } else {
+                card_sp_name
+            };
+
+            let mut wt_name = extract_workitem_type_name(&detail);
+            if wt_name.is_empty() {
+                wt_name = extract_workitem_type_name(&card);
+            }
+            if wt_name.is_empty() {
+                wt_name = if sprint.is_empty() && sprint_id.is_none() {
+                    "交办事项/非迭代任务".to_string()
+                } else {
+                    "研发任务".to_string()
+                };
+            }
+            let wt_code = extract_workitem_type_code(&detail)
+                .or_else(|| extract_workitem_type_code(&card));
+            let category = classify_work_category(sprint_id, &sprint, &wt_name);
+
+            let (user_hours, all_hours) = detail
+                .get("declareHours")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    let mut u_sum = 0.0_f64;
+                    let mut a_sum = 0.0_f64;
+                    for d in arr {
+                        let h = d
+                            .get("declareHours")
+                            .or_else(|| d.get("hours"))
+                            .and_then(val_as_f64)
+                            .unwrap_or(0.0);
+                        a_sum += h;
+                        if erp_c.is_empty()
+                            || d.get("erp").map(val_as_str).unwrap_or_default().trim()
+                                == erp_c.trim()
+                        {
+                            u_sum += h;
+                        }
+                    }
+                    (u_sum, a_sum)
+                })
+                .unwrap_or((0.0, 0.0));
+
+            let declared_days = user_hours / time_work;
+            let gap_val = round2(workdays - declared_days).max(0.0);
+            let code = detail
+                .get("cardCode")
+                .or_else(|| detail.get("code"))
+                .or_else(|| card.get("cardCode"))
+                .or_else(|| card.get("code"))
+                .or_else(|| card.get("sequenceNum"))
+                .map(val_as_str)
+                .unwrap_or_else(|| cid.to_string());
+            let name = detail
+                .get("cardName")
+                .or_else(|| detail.get("name"))
+                .or_else(|| card.get("cardName"))
+                .or_else(|| card.get("name"))
+                .map(val_as_str)
+                .unwrap_or_default();
+            let status_name = detail
+                .get("stageName")
+                .or_else(|| detail.get("stateName"))
+                .or_else(|| detail.get("statusName"))
+                .or_else(|| card.get("stageName"))
+                .or_else(|| card.get("stateName"))
+                .or_else(|| card.get("statusName"))
+                .map(val_as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "-".to_string());
+            let developers = {
+                let d1 = extract_developers_str(&detail);
+                if d1 != "-" {
+                    d1
+                } else {
+                    extract_developers_str(&card)
+                }
+            };
+            let handler_name = {
+                let h1 = extract_handler_name(&detail);
+                if h1 != "-" {
+                    h1
+                } else {
+                    extract_handler_name(&card)
+                }
+            };
+
+            (
+                idx,
+                json!({
+                    "card_id": cid,
+                    "code": code,
+                    "name": name,
+                    "sprint": sprint,
+                    "sprint_id": sprint_id,
+                    "workitem_type": wt_name,
+                    "workitem_type_code": wt_code,
+                    "work_category": category,
+                    "declared": round2(declared_days),
+                    "declared_hours": round2(user_hours),
+                    "total_card_declared_hours": round2(all_hours),
+                    "required": round2(workdays),
+                    "gap": gap_val,
+                    "status_name": status_name,
+                    "developers": developers,
+                    "handler_name": handler_name,
+                    "standalone": true,
+                }),
+            )
+        });
+    }
+
+    let mut ordered: Vec<(usize, Value)> = Vec::new();
+    while let Some(res) = js.join_next().await {
+        if let Ok(pair) = res {
+            ordered.push(pair);
+        }
+    }
+    ordered.sort_by_key(|(idx, _)| *idx);
+    let items: Vec<Value> = ordered.into_iter().map(|(_, v)| v).collect();
+
+    log_line(
+        app,
+        format!("✅ 单任务直查完成：keyword=\"{kw}\" 命中 {} 张卡片（总计 {total}）", items.len()),
+    );
+
+    Ok(json!({
+        "keyword": kw,
+        "total": total,
+        "current_page": eff_page,
+        "page_size": eff_size,
+        "items": items,
+    }))
 }
 
 pub async fn search_card_id(
@@ -1067,15 +1570,28 @@ pub async fn count_work(
             let declared_days = total_hours / time_work;
             let workdays = get_workload_days(engine, app, cid, declare_erp).await?;
             let gap_val = ((workdays - declared_days) * 100.0).round() / 100.0;
+            let mut wt_name = extract_workitem_type_name(&card_detail);
+            if wt_name.is_empty() {
+                wt_name = extract_workitem_type_name(&card);
+            }
+            if wt_name.is_empty() {
+                wt_name = "研发任务".to_string();
+            }
+            let work_category = classify_work_category(Some(sp_id), &sp_name, &wt_name);
             if all_sprints || gap_val > 0.0 {
                 problems.push(json!({
                     "card_id": cid,
                     "sprint": sp_name,
+                    "sprint_id": sp_id,
                     "code": card_detail.get("cardCode").map(val_as_str).unwrap_or_default(),
                     "name": card_detail.get("cardName").map(val_as_str).unwrap_or_default(),
+                    "workitem_type": wt_name,
+                    "work_category": work_category,
                     "declared": (declared_days * 100.0).round() / 100.0,
+                    "declared_hours": round2(total_hours),
                     "required": (workdays * 100.0).round() / 100.0,
                     "gap": if gap_val < 0.0 { 0.0 } else { gap_val },
+                    "standalone": false,
                 }));
             }
         }
@@ -1177,8 +1693,24 @@ pub async fn generate_declare_plan(
             let tname = item.get("name").map(val_as_str).unwrap_or_default();
             log_line(app, format!("  👉 正在解析排期任务: {tname} ..."));
             let code = item.get("code").map(val_as_str).unwrap_or_default();
-            let gap_days = item.get("gap").and_then(val_as_f64).unwrap_or(0.0);
-            let gap_hours = gap_days * time_work;
+            let custom_hours = item
+                .get("custom_hours")
+                .or_else(|| item.get("plan_hours"))
+                .and_then(val_as_f64)
+                .filter(|&h| h > 0.05);
+            let (gap_days, gap_hours) = if let Some(ch) = custom_hours {
+                (round2(ch / time_work), round2(ch))
+            } else {
+                let gd = item.get("gap").and_then(val_as_f64).unwrap_or(0.0);
+                (gd, gd * time_work)
+            };
+            if gap_hours <= 0.05 {
+                log_line(
+                    app,
+                    format!("  ⏭️ 任务 [{code}] 差额为 0 且未设置自定义补报工时，已跳过。"),
+                );
+                continue;
+            }
             let cid = match item.get("card_id").and_then(val_as_i64) {
                 Some(id) if id > 0 => id,
                 _ => match search_card_id(engine, app, &code).await {
@@ -2042,5 +2574,485 @@ pub async fn count_work_time(
         "org": org_name,
         "members": summary_list,
         "sprints": sprint_names,
+    }))
+}
+
+#[derive(Clone)]
+struct RawWorktimeRow {
+    date: String,
+    month: String,
+    hours: f64,
+    desc: String,
+    card_id: Option<i64>,
+    fallback_code: String,
+    fallback_name: String,
+    fallback_sprint_id: Option<i64>,
+    fallback_sprint: String,
+    fallback_type: String,
+}
+
+#[derive(Default)]
+struct MonthlyTaskAgg {
+    card_id: i64,
+    code: String,
+    name: String,
+    sprint: String,
+    sprint_id: Option<i64>,
+    workitem_type: String,
+    work_category: String,
+    status_name: String,
+    hours: f64,
+    entry_count: usize,
+    dates: BTreeSet<String>,
+    entries: Vec<(String, f64, String)>,
+}
+
+pub async fn summarize_monthly_workhours(
+    engine: &WorktimeEngine,
+    app: Option<&AppHandle>,
+    declare_erp: Option<&str>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    rd_ratio: Option<f64>,
+) -> Result<Value, String> {
+    engine.require_logged_in().await?;
+
+    let clean_erp = match declare_erp {
+        Some(e) if !e.trim().is_empty() => Some(resolve_member_erp(engine, app, e).await),
+        _ => None,
+    };
+
+    let today = Local::now().date_naive();
+    let mut start_dt = start_date
+        .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
+        .unwrap_or_else(|| NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today));
+    let mut end_dt = end_date
+        .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
+        .unwrap_or_else(|| {
+            let dmax = days_in_month(today.year(), today.month());
+            NaiveDate::from_ymd_opt(today.year(), today.month(), dmax).unwrap_or(today)
+        });
+    if start_dt > end_dt {
+        std::mem::swap(&mut start_dt, &mut end_dt);
+    }
+
+    let start_str = start_dt.format("%Y-%m-%d").to_string();
+    let end_str = end_dt.format("%Y-%m-%d").to_string();
+    let start_ms = local_midnight_ms(start_dt);
+    let end_ms = local_end_of_day_ms(end_dt);
+    let target_rd_ratio = rd_ratio.unwrap_or(0.7).clamp(0.1, 0.9);
+    let time_work = engine.rules().await.time_work.max(0.1);
+
+    log_line(
+        app,
+        format!("📊 正在汇总月度报工任务与 7:3 研发/运维工时比例 ({start_str} ~ {end_str})..."),
+    );
+
+    let worktimes =
+        get_work_times(engine, app, Some(start_ms), Some(end_ms), clean_erp.as_deref()).await?;
+
+    let mut raw_rows: Vec<RawWorktimeRow> = Vec::new();
+    let mut unique_card_ids: HashSet<i64> = HashSet::new();
+    let mut unresolved_codes: HashSet<String> = HashSet::new();
+
+    for item in &worktimes {
+        let Some(date_str) = parse_worktime_entry_date(item) else {
+            continue;
+        };
+        let hours = item
+            .get("hours")
+            .filter(|v| !v.is_null())
+            .or_else(|| item.get("declareHours").filter(|v| !v.is_null()))
+            .or_else(|| item.get("workHours").filter(|v| !v.is_null()))
+            .and_then(val_as_f64)
+            .unwrap_or(0.0);
+        if hours <= 0.0001 {
+            continue;
+        }
+        let month = date_str.chars().take(7).collect::<String>();
+        let card_id = item
+            .get("cardId")
+            .or_else(|| item.get("bizSpaceCardId"))
+            .or_else(|| item.get("spaceCardId"))
+            .or_else(|| item.get("entityId"))
+            .or_else(|| item.get("targetId"))
+            .or_else(|| item.get("card").and_then(|c| c.get("id")))
+            .and_then(val_as_i64)
+            .filter(|&id| id > 0);
+        let fallback_code = item
+            .get("cardCode")
+            .or_else(|| item.get("code"))
+            .or_else(|| item.get("taskCode"))
+            .or_else(|| item.get("sequenceNum"))
+            .or_else(|| item.get("card").and_then(|c| c.get("cardCode")))
+            .map(val_as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let fallback_name = item
+            .get("cardName")
+            .or_else(|| item.get("taskName"))
+            .or_else(|| item.get("title"))
+            .or_else(|| item.get("name"))
+            .or_else(|| item.get("card").and_then(|c| c.get("cardName")))
+            .map(val_as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let desc = item
+            .get("desc")
+            .or_else(|| item.get("remark"))
+            .or_else(|| item.get("description"))
+            .or_else(|| item.get("content"))
+            .map(val_as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let (fallback_sprint_id, fallback_sprint) = extract_sprint_info(item);
+        let fallback_type = extract_workitem_type_name(item);
+
+        if let Some(cid) = card_id {
+            unique_card_ids.insert(cid);
+        } else if !fallback_code.is_empty() {
+            unresolved_codes.insert(fallback_code.clone());
+        }
+
+        raw_rows.push(RawWorktimeRow {
+            date: date_str,
+            month,
+            hours,
+            desc,
+            card_id,
+            fallback_code,
+            fallback_name,
+            fallback_sprint_id,
+            fallback_sprint,
+            fallback_type,
+        });
+    }
+
+    // Resolve card IDs for entries that only carried cardCode
+    let mut code_to_card_id: HashMap<String, i64> = HashMap::new();
+    if !unresolved_codes.is_empty() {
+        let sem = Arc::new(Semaphore::new(5));
+        let mut js = JoinSet::new();
+        for code in unresolved_codes {
+            let eng = engine.clone();
+            let app_c = app.cloned();
+            let sem_c = sem.clone();
+            js.spawn(async move {
+                let _permit = sem_c.acquire().await;
+                let resolved = search_card_id(&eng, app_c.as_ref(), &code).await.ok();
+                (code, resolved)
+            });
+        }
+        while let Some(res) = js.join_next().await {
+            if let Ok((code, Some(cid))) = res {
+                code_to_card_id.insert(code, cid);
+                unique_card_ids.insert(cid);
+            }
+        }
+    }
+
+    // Fetch card details concurrently (leverages engine card_detail_cache)
+    let mut detail_map: HashMap<i64, Value> = HashMap::new();
+    if !unique_card_ids.is_empty() {
+        let sem = Arc::new(Semaphore::new(6));
+        let mut js = JoinSet::new();
+        for cid in unique_card_ids {
+            let eng = engine.clone();
+            let app_c = app.cloned();
+            let sem_c = sem.clone();
+            js.spawn(async move {
+                let _permit = sem_c.acquire().await;
+                let det = get_card_detail(&eng, app_c.as_ref(), cid, false).await.ok();
+                (cid, det)
+            });
+        }
+        while let Some(res) = js.join_next().await {
+            if let Ok((cid, Some(det))) = res {
+                detail_map.insert(cid, det);
+            }
+        }
+    }
+
+    // Enumerate all calendar months covered by start_dt..=end_dt (capped at 36 months)
+    let mut month_keys: BTreeSet<String> = BTreeSet::new();
+    let mut cy = start_dt.year();
+    let mut cm = start_dt.month();
+    for _ in 0..36 {
+        month_keys.insert(format!("{cy:04}-{cm:02}"));
+        if cy > end_dt.year() || (cy == end_dt.year() && cm >= end_dt.month()) {
+            break;
+        }
+        if cm == 12 {
+            cy += 1;
+            cm = 1;
+        } else {
+            cm += 1;
+        }
+    }
+    for row in &raw_rows {
+        month_keys.insert(row.month.clone());
+    }
+
+    struct MonthBucket {
+        rd_hours: f64,
+        ops_hours: f64,
+        entry_count: usize,
+        reported_dates: BTreeSet<String>,
+        tasks: HashMap<String, MonthlyTaskAgg>,
+    }
+
+    let mut buckets: BTreeMap<String, MonthBucket> = BTreeMap::new();
+    for mk in &month_keys {
+        buckets.insert(
+            mk.clone(),
+            MonthBucket {
+                rd_hours: 0.0,
+                ops_hours: 0.0,
+                entry_count: 0,
+                reported_dates: BTreeSet::new(),
+                tasks: HashMap::new(),
+            },
+        );
+    }
+
+    let mut distinct_task_keys: HashSet<String> = HashSet::new();
+
+    for row in raw_rows {
+        let resolved_cid = row
+            .card_id
+            .or_else(|| code_to_card_id.get(&row.fallback_code).copied());
+        let detail = resolved_cid.and_then(|cid| detail_map.get(&cid));
+
+        let (det_sp_id, det_sp_name) = detail
+            .map(extract_sprint_info)
+            .unwrap_or((None, String::new()));
+        let sprint_id = det_sp_id.or(row.fallback_sprint_id);
+        let sprint = if !det_sp_name.is_empty() {
+            det_sp_name
+        } else {
+            row.fallback_sprint.clone()
+        };
+
+        let mut wt_name = detail
+            .map(extract_workitem_type_name)
+            .unwrap_or_default();
+        if wt_name.is_empty() {
+            wt_name = row.fallback_type.clone();
+        }
+        if wt_name.is_empty() {
+            wt_name = if sprint.is_empty() && sprint_id.is_none() {
+                "交办事项/非迭代任务".to_string()
+            } else {
+                "研发任务".to_string()
+            };
+        }
+
+        let category = classify_work_category(sprint_id, &sprint, &wt_name);
+
+        let code = detail
+            .and_then(|d| {
+                d.get("cardCode")
+                    .or_else(|| d.get("code"))
+                    .or_else(|| d.get("sequenceNum"))
+            })
+            .map(val_as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if !row.fallback_code.is_empty() {
+                    row.fallback_code.clone()
+                } else if let Some(cid) = resolved_cid {
+                    format!("#{cid}")
+                } else {
+                    "未关联卡片".to_string()
+                }
+            });
+        let name = detail
+            .and_then(|d| d.get("cardName").or_else(|| d.get("name")))
+            .map(val_as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if !row.fallback_name.is_empty() {
+                    row.fallback_name.clone()
+                } else if !row.desc.is_empty() {
+                    row.desc.clone()
+                } else {
+                    code.clone()
+                }
+            });
+        let status_name = detail
+            .and_then(|d| {
+                d.get("stageName")
+                    .or_else(|| d.get("stateName"))
+                    .or_else(|| d.get("statusName"))
+            })
+            .map(val_as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "-".to_string());
+
+        let task_key = if let Some(cid) = resolved_cid {
+            format!("id:{cid}")
+        } else if !code.is_empty() && code != "未关联卡片" {
+            format!("code:{code}")
+        } else {
+            format!("name:{name}")
+        };
+        distinct_task_keys.insert(task_key.clone());
+
+        let bucket = buckets.entry(row.month.clone()).or_insert_with(|| MonthBucket {
+            rd_hours: 0.0,
+            ops_hours: 0.0,
+            entry_count: 0,
+            reported_dates: BTreeSet::new(),
+            tasks: HashMap::new(),
+        });
+
+        if category == "rd" {
+            bucket.rd_hours += row.hours;
+        } else {
+            bucket.ops_hours += row.hours;
+        }
+        bucket.entry_count += 1;
+        bucket.reported_dates.insert(row.date.clone());
+
+        let agg = bucket.tasks.entry(task_key).or_insert_with(|| MonthlyTaskAgg {
+            card_id: resolved_cid.unwrap_or(0),
+            code: code.clone(),
+            name: name.clone(),
+            sprint: sprint.clone(),
+            sprint_id,
+            workitem_type: wt_name.clone(),
+            work_category: category.to_string(),
+            status_name: status_name.clone(),
+            hours: 0.0,
+            entry_count: 0,
+            dates: BTreeSet::new(),
+            entries: Vec::new(),
+        });
+        agg.hours += row.hours;
+        agg.entry_count += 1;
+        agg.dates.insert(row.date.clone());
+        agg.entries.push((row.date, round2(row.hours), row.desc));
+    }
+
+    let mut total_rd_hours = 0.0_f64;
+    let mut total_ops_hours = 0.0_f64;
+    let mut total_entries = 0usize;
+    let mut total_std_workdays = 0usize;
+    let mut months_json: Vec<Value> = Vec::new();
+
+    for (mk, bucket) in buckets.into_iter().rev() {
+        let std_workdays = mk
+            .split_once('-')
+            .and_then(|(y, m)| Some((y.parse::<i32>().ok()?, m.parse::<u32>().ok()?)))
+            .map(|(y, m)| count_month_workdays(y, m))
+            .unwrap_or(22);
+
+        total_rd_hours += bucket.rd_hours;
+        total_ops_hours += bucket.ops_hours;
+        total_entries += bucket.entry_count;
+        total_std_workdays += std_workdays;
+
+        let month_total = round2(bucket.rd_hours + bucket.ops_hours);
+        let mut metrics = compute_ratio_metrics(
+            bucket.rd_hours,
+            bucket.ops_hours,
+            time_work,
+            target_rd_ratio,
+            std_workdays,
+        );
+
+        let mut task_rows: Vec<MonthlyTaskAgg> = bucket.tasks.into_values().collect();
+        task_rows.sort_by(|a, b| {
+            b.hours
+                .partial_cmp(&a.hours)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.code.cmp(&b.code))
+        });
+
+        let tasks_val: Vec<Value> = task_rows
+            .into_iter()
+            .map(|mut t| {
+                let h = round2(t.hours);
+                let share_pct = if month_total > 0.001 {
+                    round1(h / month_total * 100.0)
+                } else {
+                    0.0
+                };
+                let dates_desc: Vec<String> = t.dates.into_iter().rev().collect();
+                t.entries.sort_by(|a, b| b.0.cmp(&a.0));
+                let entries_val: Vec<Value> = t
+                    .entries
+                    .into_iter()
+                    .map(|(d, eh, desc)| json!({ "date": d, "hours": eh, "desc": desc }))
+                    .collect();
+                json!({
+                    "card_id": t.card_id,
+                    "code": t.code,
+                    "name": t.name,
+                    "sprint": t.sprint,
+                    "sprint_id": t.sprint_id,
+                    "workitem_type": t.workitem_type,
+                    "work_category": t.work_category,
+                    "status_name": t.status_name,
+                    "hours": h,
+                    "days": round2(h / time_work),
+                    "share_pct": share_pct,
+                    "entry_count": t.entry_count,
+                    "dates": dates_desc,
+                    "entries": entries_val,
+                })
+            })
+            .collect();
+
+        if let Some(obj) = metrics.as_object_mut() {
+            obj.insert("month".to_string(), json!(mk));
+            obj.insert(
+                "reported_days_count".to_string(),
+                json!(bucket.reported_dates.len()),
+            );
+            obj.insert("task_count".to_string(), json!(tasks_val.len()));
+            obj.insert("entry_count".to_string(), json!(bucket.entry_count));
+            obj.insert("tasks".to_string(), Value::Array(tasks_val));
+        }
+        months_json.push(metrics);
+    }
+
+    let summary = compute_ratio_metrics(
+        total_rd_hours,
+        total_ops_hours,
+        time_work,
+        target_rd_ratio,
+        total_std_workdays,
+    );
+
+    log_line(
+        app,
+        format!(
+            "✅ 月度报工汇总完成：{} 个月 / {} 个任务 / {} 笔记录，合计 {:.1}h（研发 {:.1}h {:.1}% : 运维/交办 {:.1}h {:.1}%）",
+            months_json.len(),
+            distinct_task_keys.len(),
+            total_entries,
+            summary["total_hours"].as_f64().unwrap_or(0.0),
+            summary["rd_hours"].as_f64().unwrap_or(0.0),
+            summary["rd_pct"].as_f64().unwrap_or(0.0),
+            summary["ops_hours"].as_f64().unwrap_or(0.0),
+            summary["ops_pct"].as_f64().unwrap_or(0.0),
+        ),
+    );
+
+    Ok(json!({
+        "erp": clean_erp.unwrap_or_default(),
+        "start_date": start_str,
+        "end_date": end_str,
+        "time_work": time_work,
+        "rd_target_pct": summary["rd_target_pct"],
+        "ops_target_pct": summary["ops_target_pct"],
+        "total_entries": total_entries,
+        "total_cards": distinct_task_keys.len(),
+        "summary": summary,
+        "months": months_json,
     }))
 }
