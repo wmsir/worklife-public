@@ -40,7 +40,7 @@ import {
 } from "../lib/wtx";
 import { useAppStore } from "../store/appStore";
 
-const STD_DESTS = ["SIT", "UAT", "PRD", "PROD"];
+const STD_DESTS = ["SIT", "UAT", "PRD", "PROD", "master"];
 
 interface MrRowStatus {
   projectPath: string;
