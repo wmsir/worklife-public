@@ -219,7 +219,10 @@ export const TodoRow = memo(function TodoRow({
               type="button"
               aria-label="专注 25 分钟"
               onClick={() => {
-                startFocus(todo.id, todo.title, 25);
+                startFocus(todo.id, todo.title, 25, {
+                  domain: project?.kind === "work" ? "work" : "life",
+                  taskCode: todo.taskCode ?? null,
+                });
                 toast.success(`开始 25 分钟专注：${todo.title}`);
               }}
               className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"

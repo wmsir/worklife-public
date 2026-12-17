@@ -33,6 +33,9 @@ const BackupPage = lazy(() =>
 const CalendarPage = lazy(() =>
   import("./pages/CalendarPage").then((m) => ({ default: m.CalendarPage })),
 );
+const FocusPage = lazy(() =>
+  import("./pages/FocusPage").then((m) => ({ default: m.FocusPage })),
+);
 const LifeFinancePage = lazy(() =>
   import("./pages/LifeFinancePage").then((m) => ({ default: m.LifeFinancePage })),
 );
@@ -349,6 +352,7 @@ export default function App() {
           <Route path="/" element={<Layout />}>
             <Route index element={<Navigate to="/today" replace />} />
             <Route path="today" element={<TodayPage />} />
+            <Route path="focus" element={<FocusPage />} />
             <Route path="calendar" element={<CalendarPage />} />
             <Route path="todos" element={<TodosPage />} />
             <Route path="notes" element={<NotesPage />} />

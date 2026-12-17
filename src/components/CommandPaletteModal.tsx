@@ -26,6 +26,7 @@ import {
   Settings,
   SlidersHorizontal,
   StickyNote,
+  Timer,
   Wallet,
   Wrench,
   Zap,
@@ -137,6 +138,30 @@ export function CommandPaletteModal({
         action: () => {
           onClose();
           navigate("/tools");
+        },
+      },
+      {
+        id: "act-focus-studio",
+        group: "快捷操作",
+        title: "打开番茄专注工作室（白噪音 + 统计 + 补记）",
+        subtitle: "圆形番茄表盘、任务绑定、WebAudio 白噪音与 7 日投入趋势",
+        keywords: "focus pomodoro studio noise 专注 番茄 工作室 白噪音",
+        icon: Timer,
+        action: () => {
+          onClose();
+          navigate("/focus");
+        },
+      },
+      {
+        id: "act-timeline",
+        group: "快捷操作",
+        title: "查看统一每日时间轴与自动复盘",
+        subtitle: "聚合番茄专注、时间块、待办、习惯与简记，一键生成工作日报",
+        keywords: "timeline daily review report 时间轴 每日复盘 日报 时间配比",
+        icon: CalendarClock,
+        action: () => {
+          onClose();
+          navigate("/today?tab=timeline");
         },
       },
       {
@@ -267,6 +292,7 @@ export function CommandPaletteModal({
 
     const allPages: (PaletteItem & { path?: string })[] = [
       { id: "pg-today", path: "/today", group: "页面跳转", title: "今日工作台", keywords: "today jinri 今日", icon: CalendarCheck2, action: () => { onClose(); navigate("/today"); } },
+      { id: "pg-focus", path: "/focus", group: "页面跳转", title: "番茄专注工作室", keywords: "focus pomodoro 番茄 专注 白噪音", icon: Timer, action: () => { onClose(); navigate("/focus"); } },
       { id: "pg-calendar", path: "/calendar", group: "页面跳转", title: "全景月历视图", keywords: "calendar yueli 日历 月历 节假日", icon: Calendar, action: () => { onClose(); navigate("/calendar"); } },
       { id: "pg-todos", path: "/todos", group: "页面跳转", title: "全部待办 / 收集箱 / 看板", keywords: "todos kanban inbox 待办 看板", icon: CheckSquare, action: () => { onClose(); navigate("/todos"); } },
       { id: "pg-templates", path: "/templates", group: "页面跳转", title: "排期模板管理", keywords: "templates paiqi 排期 模板", icon: CalendarClock, action: () => { onClose(); navigate("/templates"); } },

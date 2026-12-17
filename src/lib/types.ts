@@ -982,3 +982,109 @@ export interface InstalledExternalPack {
   valid: boolean;
   error?: string | null;
 }
+
+export type FocusDomain = "work" | "life" | "self_care";
+export type FocusMode = "focus" | "short_break" | "long_break";
+export type AmbientSoundKind = "off" | "rain" | "cafe" | "wind" | "white";
+
+export interface FocusSession {
+  id: string;
+  date: string;
+  startedAt: string;
+  endedAt: string;
+  plannedMins: number;
+  actualMins: number;
+  mode: FocusMode | string;
+  domain: FocusDomain;
+  title: string;
+  todoId?: string | null;
+  taskCode?: string | null;
+  note: string;
+  completed: boolean;
+  workspaceId?: string | null;
+  createdAt?: string;
+}
+
+export interface FocusDailyBucket {
+  date: string;
+  focusMins: number;
+  workMins: number;
+  lifeMins: number;
+  selfCareMins: number;
+  count: number;
+}
+
+export interface FocusTopTask {
+  title: string;
+  domain: FocusDomain;
+  taskCode?: string | null;
+  totalMins: number;
+  count: number;
+}
+
+export interface FocusStatsSummary {
+  today: string;
+  todayFocusMins: number;
+  todayWorkMins: number;
+  todayLifeMins: number;
+  todaySelfCareMins: number;
+  todayCompletedCount: number;
+  weekFocusMins: number;
+  weekCompletedCount: number;
+  totalFocusMins: number;
+  totalCompletedCount: number;
+  streakDays: number;
+  daily7d: FocusDailyBucket[];
+  topTasks: FocusTopTask[];
+}
+
+export interface FocusStudioData {
+  sessions: FocusSession[];
+  stats: FocusStatsSummary;
+}
+
+export interface TimelineEvent {
+  id: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  durationMins: number;
+  domain: FocusDomain;
+  source: string;
+  title: string;
+  detail: string;
+  refId?: string | null;
+  tags: string[];
+  completed: boolean;
+  editable: boolean;
+  workspaceId?: string | null;
+  createdAt?: string;
+}
+
+export interface DailySummaryMetrics {
+  totalTrackedMins: number;
+  workMins: number;
+  lifeMins: number;
+  selfCareMins: number;
+  workSharePct: number;
+  lifeSharePct: number;
+  selfCareSharePct: number;
+  pomodoroCount: number;
+  pomodoroMins: number;
+  manualBlockCount: number;
+  todosDone: number;
+  todosTotal: number;
+  workTodosDone: number;
+  lifeTodosDone: number;
+  habitsDone: number;
+  habitsTotal: number;
+  hasJournal: boolean;
+}
+
+export interface DailySummaryPayload {
+  date: string;
+  events: TimelineEvent[];
+  metrics: DailySummaryMetrics;
+  workReportMd: string;
+  fullReviewMd: string;
+}

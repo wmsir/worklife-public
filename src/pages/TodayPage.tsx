@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
   Award,
@@ -16,8 +16,10 @@ import {
   Flame,
   Heart,
   Hourglass,
+  ListTodo,
   Plus,
   Sparkles,
+  Timer,
   UserCheck,
   Wallet,
   X,
@@ -25,10 +27,18 @@ import {
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { ApplyTemplateModal } from "../components/ApplyTemplateModal";
+import { DailyTimelinePanel } from "../components/DailyTimelinePanel";
 import { CalendarDateTile } from "../components/DateBadge";
 import { TodoEditModal } from "../components/TodoEditModal";
 import { TodoRow } from "../components/TodoRow";
 import { EmptyState } from "../components/UiKit";
+import {
+  isPersonalOnlyMode,
+  isPluginEnabled,
+  PLUGIN_ATTENDANCE,
+  PLUGIN_DEVOPS,
+  PLUGIN_WORK_WEEKLY,
+} from "../core/pluginRegistry";
 import { api } from "../lib/api";
 import { flattenProjectTree } from "../lib/projects";
 import {
@@ -44,14 +54,17 @@ import {
 } from "../lib/date";
 import { getLunarAlmanac } from "../lib/lunar";
 import { getTaskProgress, isTaskEffectivelyDone } from "../lib/taskFilter";
-import { useAttendanceStore } from "../store/runtimeStore";
-import type { CnDayInfo, Todo } from "../lib/types";
+import { useAttendanceStore, useFocusStore } from "../store/runtimeStore";
+import type { CnDayInfo, FocusStatsSummary, Todo } from "../lib/types";
 import { useAppStore } from "../store/appStore";
 
 const EXPENSE_CATEGORIES = ["餐饮", "交通", "购物", "日用", "娱乐", "医疗", "学习", "其他"];
 const INCOME_CATEGORIES = ["工资", "奖金", "副业", "理财", "其他"];
 
 export function TodayPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get("tab") === "timeline" ? "timeline" : "actions";
+
   const {
     projects,
     todos,
@@ -60,6 +73,7 @@ export function TodayPage() {
     countdowns,
     finance,
     user,
+    activeWorkspace,
     upsertTodo,
     toggleTodo,
     deleteTodo,
@@ -75,6 +89,7 @@ export function TodayPage() {
       countdowns: s.countdowns,
       finance: s.finance,
       user: s.user,
+      activeWorkspace: s.activeWorkspace,
       upsertTodo: s.upsertTodo,
       toggleTodo: s.toggleTodo,
       deleteTodo: s.deleteTodo,
@@ -83,15 +98,32 @@ export function TodayPage() {
       upsertTransaction: s.upsertTransaction,
     })),
   );
+  const personalMode = isPersonalOnlyMode(activeWorkspace);
+  const attendanceEnabled = isPluginEnabled(activeWorkspace, PLUGIN_ATTENDANCE);
+  const weeklyEnabled = isPluginEnabled(activeWorkspace, PLUGIN_WORK_WEEKLY);
+  const devopsEnabled = isPluginEnabled(activeWorkspace, PLUGIN_DEVOPS);
+
+  const visibleProjects = useMemo(
+    () => (personalMode ? projects.filter((p) => p.id !== "work" && p.kind !== "work") : projects),
+    [projects, personalMode],
+  );
+
   const today = todayYmd();
   const tomorrow = addDaysYmd(today, 1);
   const { config: attConfig, snapshot: attSnap } = useAttendanceStore(
     useShallow((s) => ({ config: s.config, snapshot: s.snapshot })),
   );
+  const lastSessionRecordedSeq = useFocusStore((s) => s.lastSessionRecordedSeq);
 
   const [cnInfo, setCnInfo] = useState<CnDayInfo | null>(null);
+  const [focusStats, setFocusStats] = useState<FocusStatsSummary | null>(null);
   const [quickInput, setQuickInput] = useState("");
-  const [quickProjectId, setQuickProjectId] = useState(projects[0]?.id || "work");
+  const [quickProjectId, setQuickProjectId] = useState(
+    () => (personalMode ? "life" : projects[0]?.id || "work"),
+  );
+  const effectiveQuickProjectId = visibleProjects.some((p) => p.id === quickProjectId)
+    ? quickProjectId
+    : visibleProjects[0]?.id || "life";
   const [adding, setAdding] = useState(false);
   const [rescheduling, setRescheduling] = useState(false);
 
@@ -118,6 +150,19 @@ export function TodayPage() {
       .then(setCnInfo)
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getFocusStudioData()
+      .then((res) => {
+        if (active) setFocusStats(res.stats);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [lastSessionRecordedSeq, activeWorkspace?.id]);
 
   const currentYm = today.slice(0, 7);
   const monthExpense = useMemo(
@@ -211,7 +256,7 @@ export function TodayPage() {
     try {
       const targetDate = date ?? today;
       await upsertTodo({
-        projectId: quickProjectId || projects[0]?.id || "work",
+        projectId: effectiveQuickProjectId,
         title,
         date: targetDate,
         time,
@@ -452,6 +497,19 @@ export function TodayPage() {
                     习惯 {habitsTodayDone} / {activeHabits.length}
                   </span>
                 )}
+                <Link
+                  to="/focus"
+                  className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 font-medium text-rose-700 transition hover:bg-rose-100"
+                  title="打开番茄专注工作室"
+                >
+                  <Timer className="h-3 w-3" />
+                  <span>
+                    专注 {focusStats?.todayFocusMins ?? 0}m
+                    {(focusStats?.todayCompletedCount ?? 0) > 0
+                      ? ` · ${focusStats?.todayCompletedCount}🍅`
+                      : ""}
+                  </span>
+                </Link>
               </div>
               <p className="mt-1.5 text-[11px] text-slate-400">
                 支持快速语法 <code className="lw-kbd">@09:30 !1 #标签 /每天 明天</code>
@@ -461,19 +519,28 @@ export function TodayPage() {
 
           <div className="flex flex-wrap items-center gap-2">
             <Link
+              to="/focus"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-rose-200 bg-rose-50/70 px-2.5 py-2 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-100"
+            >
+              <Timer className="h-3.5 w-3.5 shrink-0 text-rose-600" aria-hidden="true" />
+              <span>番茄专注</span>
+            </Link>
+            <Link
               to="/calendar"
               className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
             >
               <Calendar className="h-3.5 w-3.5 shrink-0 text-blue-600" aria-hidden="true" />
               <span>月历</span>
             </Link>
-            <Link
-              to="/work/weekly"
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
-            >
-              <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-600" aria-hidden="true" />
-              <span>工作周报</span>
-            </Link>
+            {weeklyEnabled && (
+              <Link
+                to="/work/weekly"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-600" aria-hidden="true" />
+                <span>工作周报</span>
+              </Link>
+            )}
             <button
               type="button"
               onClick={openStandupModal}
@@ -524,10 +591,45 @@ export function TodayPage() {
             style={{ width: `${pct}%` }}
           />
         </div>
+
+        {/* 今日行动清单 vs 统一每日时间轴与复盘 视图切换 */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setSearchParams({})}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                activeTab === "actions"
+                  ? "bg-white text-slate-900 shadow-2xs"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <ListTodo className="h-3.5 w-3.5 text-blue-600" />
+              <span>今日行动清单</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSearchParams({ tab: "timeline" })}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                activeTab === "timeline"
+                  ? "bg-white text-slate-900 shadow-2xs"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5 text-rose-600" />
+              <span>统一时间轴与每日复盘</span>
+            </button>
+          </div>
+          <span className="text-[11px] text-slate-400">
+            {activeTab === "actions"
+              ? "高效推进待办、习惯与日常排期"
+              : "自动聚合番茄专注、时间块、待办、习惯、简记与考勤，一键生成工作日报与完整复盘"}
+          </span>
+        </div>
       </div>
 
       {/* 考勤打卡与漏打卡快捷条 */}
-      {(attSnap || attConfig?.tokenStatus === "expired") && (
+      {attendanceEnabled && (attSnap || attConfig?.tokenStatus === "expired") && (
         <div
           className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 text-xs ${
             attConfig?.tokenStatus === "expired" || (attSnap?.currentMonthMissDates.length ?? 0) > 0
@@ -562,17 +664,23 @@ export function TodayPage() {
         </div>
       )}
 
+      {activeTab === "timeline" ? (
+        <DailyTimelinePanel
+          refreshNonce={todos.length * 1000 + doneCount * 10 + habitsTodayDone}
+        />
+      ) : (
+        <>
       {/* 快速添加框 */}
       <form
         onSubmit={handleQuickAdd}
         className="lw-card flex flex-wrap items-center gap-2.5 p-3 sm:flex-nowrap"
       >
         <select
-          value={quickProjectId}
+          value={effectiveQuickProjectId}
           onChange={(e) => setQuickProjectId(e.target.value)}
           className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none"
         >
-          {flattenProjectTree(projects).map((item) => (
+          {flattenProjectTree(visibleProjects).map((item) => (
             <option key={item.project.id} value={item.project.id}>
               {item.indentedLabel}
             </option>
@@ -868,7 +976,7 @@ export function TodayPage() {
             )}
           </section>
 
-          {user && (
+          {devopsEnabled && user && (
             <Link
               to="/work/overview"
               className="lw-card block p-4 transition-colors hover:border-blue-300 hover:bg-blue-50/20"
@@ -952,19 +1060,21 @@ export function TodayPage() {
           )}
         </div>
       </div>
+        </>
+      )}
 
       <TodoEditModal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         todo={editingTodo}
-        defaultProjectId={quickProjectId}
+        defaultProjectId={effectiveQuickProjectId}
         defaultDate={today}
       />
 
       <ApplyTemplateModal
         open={tplOpen}
         onClose={() => setTplOpen(false)}
-        defaultProjectId={quickProjectId}
+        defaultProjectId={effectiveQuickProjectId}
         defaultStartDate={today}
       />
 

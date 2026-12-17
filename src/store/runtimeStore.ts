@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import { create } from "zustand";
+import { ambientAudio } from "../lib/ambientAudio";
 import { api, wtCall } from "../lib/api";
 import {
   type BreakLockConfig,
@@ -10,8 +11,11 @@ import {
 } from "../lib/breakSchedule";
 import { monthRangeYmd, todayYmd, weekRangeYmd } from "../lib/date";
 import type {
+  AmbientSoundKind,
   AttendanceConfig,
   AttendanceYearSnapshot,
+  FocusDomain,
+  FocusMode,
   LogEntry,
   WhoamiResult,
 } from "../lib/types";
@@ -24,6 +28,77 @@ const BREAK_CONFIG_STORAGE_KEY_V1 = "lw.breakLockConfig.v1";
 const BREAK_CONFIG_STORAGE_KEY = "lw.breakLockConfig.v2";
 const BREAK_COMPLETED_STORAGE_KEY = "lw.breakCompletedToday.v1";
 const BREAK_SNOOZED_STORAGE_KEY = "lw.breakSnoozedToday.v1";
+const POMO_PREFS_STORAGE_KEY = "lw.pomoPrefs.v1";
+
+interface PomoPrefs {
+  pomoWorkMins: number;
+  pomoShortBreakMins: number;
+  pomoLongBreakMins: number;
+  pomoAutoBreak: boolean;
+  ambientSound: AmbientSoundKind;
+  ambientVolume: number;
+}
+
+const DEFAULT_POMO_PREFS: PomoPrefs = {
+  pomoWorkMins: 25,
+  pomoShortBreakMins: 5,
+  pomoLongBreakMins: 15,
+  pomoAutoBreak: false,
+  ambientSound: "off",
+  ambientVolume: 0.28,
+};
+
+function loadPomoPrefs(): PomoPrefs {
+  try {
+    const raw = window.localStorage.getItem(POMO_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_POMO_PREFS };
+    const p = JSON.parse(raw) as Partial<PomoPrefs>;
+    const validSounds: AmbientSoundKind[] = ["off", "rain", "cafe", "wind", "white"];
+    return {
+      pomoWorkMins:
+        typeof p.pomoWorkMins === "number" && p.pomoWorkMins >= 5 && p.pomoWorkMins <= 120
+          ? Math.round(p.pomoWorkMins)
+          : DEFAULT_POMO_PREFS.pomoWorkMins,
+      pomoShortBreakMins:
+        typeof p.pomoShortBreakMins === "number" &&
+        p.pomoShortBreakMins >= 1 &&
+        p.pomoShortBreakMins <= 30
+          ? Math.round(p.pomoShortBreakMins)
+          : DEFAULT_POMO_PREFS.pomoShortBreakMins,
+      pomoLongBreakMins:
+        typeof p.pomoLongBreakMins === "number" &&
+        p.pomoLongBreakMins >= 5 &&
+        p.pomoLongBreakMins <= 60
+          ? Math.round(p.pomoLongBreakMins)
+          : DEFAULT_POMO_PREFS.pomoLongBreakMins,
+      pomoAutoBreak: Boolean(p.pomoAutoBreak),
+      ambientSound:
+        p.ambientSound && validSounds.includes(p.ambientSound)
+          ? p.ambientSound
+          : DEFAULT_POMO_PREFS.ambientSound,
+      ambientVolume:
+        typeof p.ambientVolume === "number" && Number.isFinite(p.ambientVolume)
+          ? Math.max(0.05, Math.min(1, p.ambientVolume))
+          : DEFAULT_POMO_PREFS.ambientVolume,
+    };
+  } catch {
+    return { ...DEFAULT_POMO_PREFS };
+  }
+}
+
+function savePomoPrefs(prefs: PomoPrefs) {
+  try {
+    window.localStorage.setItem(POMO_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function formatLocalIso(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
 
 export type BreakReminderMins = number;
 export type { BreakLockConfig, StrictUnlockMode };
@@ -172,13 +247,19 @@ export const useLogStore = create<LogState>((set) => ({
   },
 }));
 
-interface FocusState extends BreakLockConfig {
+interface FocusState extends BreakLockConfig, PomoPrefs {
   focusTodoId: string | null;
+  focusTaskCode: string | null;
   focusTitle: string;
+  focusDomain: FocusDomain;
+  focusMode: FocusMode;
   focusSecondsLeft: number;
   focusTotalSeconds: number;
+  focusStartedAtMs: number | null;
   focusEndAtMs: number | null;
   focusRunning: boolean;
+  focusCycleIndex: number;
+  lastSessionRecordedSeq: number;
   breakNextDueAt: number | null;
   breakPaused: boolean;
   breakPausedRemainMs: number;
@@ -190,11 +271,37 @@ interface FocusState extends BreakLockConfig {
   breakCompletedToday: number;
   breakSnoozedToday: number;
 
-  startFocus: (todoId: string | null, title: string, minutes?: number) => void;
+  startFocus: (
+    todoId: string | null,
+    title: string,
+    minutes?: number,
+    opts?: { domain?: FocusDomain; taskCode?: string | null; mode?: FocusMode },
+  ) => void;
   pauseFocus: () => void;
   resumeFocus: () => void;
   stopFocus: () => void;
   tickFocus: () => boolean;
+  completeAndRecordFocus: (opts?: {
+    completed?: boolean;
+    note?: string;
+    workspaceId?: string | null;
+    onTodoIncrement?: (todoId: string) => Promise<unknown>;
+  }) => Promise<{
+    recorded: boolean;
+    mode: FocusMode;
+    actualMins: number;
+    title: string;
+    nextBreakMode?: FocusMode;
+    nextBreakMins?: number;
+  }>;
+  setPomoSettings: (
+    patch: Partial<
+      Pick<PomoPrefs, "pomoWorkMins" | "pomoShortBreakMins" | "pomoLongBreakMins" | "pomoAutoBreak">
+    >,
+  ) => void;
+  setAmbientSound: (sound: AmbientSoundKind, preview?: boolean) => void;
+  setAmbientVolume: (volume: number) => void;
+  bumpFocusSessionSeq: () => void;
   setBreakReminderMins: (mins: BreakReminderMins) => void;
   setBreakConfig: (patch: Partial<BreakLockConfig>) => void;
   resetBreakConfigToDefaults: () => void;
@@ -211,6 +318,8 @@ const initBreakCfg: BreakLockConfig =
   typeof window !== "undefined"
     ? loadBreakConfig()
     : { ...DEFAULT_BREAK_LOCK_CONFIG, workDays: [...DEFAULT_BREAK_LOCK_CONFIG.workDays] };
+const initPomoPrefs: PomoPrefs =
+  typeof window !== "undefined" ? loadPomoPrefs() : { ...DEFAULT_POMO_PREFS };
 const initCompletedToday =
   typeof window !== "undefined" ? loadDailyCounter(BREAK_COMPLETED_STORAGE_KEY) : 0;
 const initSnoozedToday =
@@ -218,11 +327,18 @@ const initSnoozedToday =
 
 export const useFocusStore = create<FocusState>((set, get) => ({
   focusTodoId: null,
+  focusTaskCode: null,
   focusTitle: "",
+  focusDomain: "work",
+  focusMode: "focus",
   focusSecondsLeft: 0,
-  focusTotalSeconds: 1500,
+  focusTotalSeconds: initPomoPrefs.pomoWorkMins * 60,
+  focusStartedAtMs: null,
   focusEndAtMs: null,
   focusRunning: false,
+  focusCycleIndex: 0,
+  lastSessionRecordedSeq: 0,
+  ...initPomoPrefs,
   ...initBreakCfg,
   breakNextDueAt:
     initBreakCfg.breakReminderMins > 0
@@ -238,14 +354,34 @@ export const useFocusStore = create<FocusState>((set, get) => ({
   breakCompletedToday: initCompletedToday,
   breakSnoozedToday: initSnoozedToday,
 
-  startFocus: (todoId, title, minutes = 25) => {
-    const total = Math.max(60, Math.round(minutes * 60));
+  startFocus: (todoId, title, minutes, opts) => {
+    const s = get();
+    const mode: FocusMode = opts?.mode ?? "focus";
+    const defaultMins =
+      mode === "short_break"
+        ? s.pomoShortBreakMins
+        : mode === "long_break"
+          ? s.pomoLongBreakMins
+          : s.pomoWorkMins;
+    const total = Math.max(60, Math.round((minutes ?? defaultMins) * 60));
+    const domain: FocusDomain =
+      opts?.domain ?? (mode === "focus" ? "work" : "self_care");
+    const now = Date.now();
+    if (mode === "focus" && s.ambientSound !== "off") {
+      ambientAudio.start(s.ambientSound, s.ambientVolume);
+    } else if (mode !== "focus") {
+      ambientAudio.stop();
+    }
     set({
-      focusTodoId: todoId,
+      focusTodoId: mode === "focus" ? todoId : null,
+      focusTaskCode: mode === "focus" ? (opts?.taskCode ?? null) : null,
       focusTitle: title,
+      focusDomain: domain,
+      focusMode: mode,
       focusSecondsLeft: total,
       focusTotalSeconds: total,
-      focusEndAtMs: Date.now() + total * 1000,
+      focusStartedAtMs: now,
+      focusEndAtMs: now + total * 1000,
       focusRunning: true,
     });
   },
@@ -256,6 +392,7 @@ export const useFocusStore = create<FocusState>((set, get) => ({
       s.focusRunning && s.focusEndAtMs
         ? Math.max(0, Math.ceil((s.focusEndAtMs - Date.now()) / 1000))
         : s.focusSecondsLeft;
+    ambientAudio.stop();
     set({
       focusRunning: false,
       focusSecondsLeft: remain,
@@ -266,6 +403,9 @@ export const useFocusStore = create<FocusState>((set, get) => ({
   resumeFocus: () => {
     const s = get();
     if (s.focusSecondsLeft > 0 && s.focusTitle) {
+      if (s.focusMode === "focus" && s.ambientSound !== "off") {
+        ambientAudio.start(s.ambientSound, s.ambientVolume);
+      }
       set({
         focusRunning: true,
         focusEndAtMs: Date.now() + s.focusSecondsLeft * 1000,
@@ -273,14 +413,19 @@ export const useFocusStore = create<FocusState>((set, get) => ({
     }
   },
 
-  stopFocus: () =>
+  stopFocus: () => {
+    ambientAudio.stop();
     set({
       focusTodoId: null,
+      focusTaskCode: null,
       focusTitle: "",
+      focusMode: "focus",
       focusSecondsLeft: 0,
+      focusStartedAtMs: null,
       focusEndAtMs: null,
       focusRunning: false,
-    }),
+    });
+  },
 
   tickFocus: () => {
     const s = get();
@@ -297,6 +442,153 @@ export const useFocusStore = create<FocusState>((set, get) => ({
     }
     return false;
   },
+
+  completeAndRecordFocus: async (opts) => {
+    const s = get();
+    const completed = opts?.completed !== false;
+    const mode = s.focusMode;
+    const title = s.focusTitle || (mode === "focus" ? "深度专注" : "番茄休息");
+    const plannedMins = Math.max(1, Math.round(s.focusTotalSeconds / 60));
+    const nowMs = Date.now();
+    const remainSecs =
+      s.focusRunning && s.focusEndAtMs
+        ? Math.max(0, Math.ceil((s.focusEndAtMs - nowMs) / 1000))
+        : s.focusSecondsLeft;
+    const elapsedSecs = Math.max(0, s.focusTotalSeconds - remainSecs);
+    const actualMins = completed && remainSecs <= 2
+      ? plannedMins
+      : Math.max(1, Math.round(elapsedSecs / 60));
+    const startedMs = s.focusStartedAtMs ?? nowMs - actualMins * 60_000;
+    const todoId = s.focusTodoId;
+    const taskCode = s.focusTaskCode;
+    const domain = s.focusDomain;
+
+    ambientAudio.stop();
+
+    let nextBreakMode: FocusMode | undefined;
+    let nextBreakMins: number | undefined;
+    let nextCycleIndex = s.focusCycleIndex;
+
+    if (mode === "focus") {
+      nextCycleIndex = s.focusCycleIndex + 1;
+      const isLongBreak = nextCycleIndex % 4 === 0;
+      nextBreakMode = isLongBreak ? "long_break" : "short_break";
+      nextBreakMins = isLongBreak ? s.pomoLongBreakMins : s.pomoShortBreakMins;
+    }
+
+    set({
+      focusTodoId: null,
+      focusTaskCode: null,
+      focusTitle: "",
+      focusMode: "focus",
+      focusSecondsLeft: 0,
+      focusStartedAtMs: null,
+      focusEndAtMs: null,
+      focusRunning: false,
+      focusCycleIndex: nextCycleIndex,
+    });
+
+    let recorded = false;
+    if (mode === "focus") {
+      try {
+        await api.recordFocusSession({
+          id: "",
+          date: formatLocalIso(startedMs).slice(0, 10),
+          startedAt: formatLocalIso(startedMs),
+          endedAt: formatLocalIso(nowMs),
+          plannedMins,
+          actualMins,
+          mode,
+          domain,
+          title,
+          todoId,
+          taskCode,
+          note: opts?.note ?? "",
+          completed,
+          workspaceId: opts?.workspaceId ?? null,
+        });
+        recorded = true;
+        set((prev) => ({ lastSessionRecordedSeq: prev.lastSessionRecordedSeq + 1 }));
+      } catch (err) {
+        console.error("Failed to record focus session:", err);
+      }
+      if (todoId && opts?.onTodoIncrement) {
+        await opts.onTodoIncrement(todoId).catch(() => {});
+      }
+      if (s.pomoAutoBreak && nextBreakMode && nextBreakMins) {
+        get().startFocus(
+          null,
+          nextBreakMode === "long_break" ? "长休放松" : "短休护眼",
+          nextBreakMins,
+          { mode: nextBreakMode, domain: "self_care" },
+        );
+      }
+    }
+
+    return { recorded, mode, actualMins, title, nextBreakMode, nextBreakMins };
+  },
+
+  setPomoSettings: (patch) => {
+    const s = get();
+    const next: PomoPrefs = {
+      pomoWorkMins:
+        typeof patch.pomoWorkMins === "number"
+          ? Math.max(5, Math.min(120, Math.round(patch.pomoWorkMins)))
+          : s.pomoWorkMins,
+      pomoShortBreakMins:
+        typeof patch.pomoShortBreakMins === "number"
+          ? Math.max(1, Math.min(30, Math.round(patch.pomoShortBreakMins)))
+          : s.pomoShortBreakMins,
+      pomoLongBreakMins:
+        typeof patch.pomoLongBreakMins === "number"
+          ? Math.max(5, Math.min(60, Math.round(patch.pomoLongBreakMins)))
+          : s.pomoLongBreakMins,
+      pomoAutoBreak:
+        typeof patch.pomoAutoBreak === "boolean" ? patch.pomoAutoBreak : s.pomoAutoBreak,
+      ambientSound: s.ambientSound,
+      ambientVolume: s.ambientVolume,
+    };
+    savePomoPrefs(next);
+    set(next);
+  },
+
+  setAmbientSound: (sound, preview = false) => {
+    const s = get();
+    const next: PomoPrefs = {
+      pomoWorkMins: s.pomoWorkMins,
+      pomoShortBreakMins: s.pomoShortBreakMins,
+      pomoLongBreakMins: s.pomoLongBreakMins,
+      pomoAutoBreak: s.pomoAutoBreak,
+      ambientSound: sound,
+      ambientVolume: s.ambientVolume,
+    };
+    savePomoPrefs(next);
+    if (sound === "off") {
+      ambientAudio.stop();
+    } else if (preview || (s.focusRunning && s.focusMode === "focus")) {
+      ambientAudio.start(sound, s.ambientVolume);
+    }
+    set({ ambientSound: sound });
+  },
+
+  setAmbientVolume: (volume) => {
+    const clamped = Math.max(0.05, Math.min(1, volume));
+    const s = get();
+    const next: PomoPrefs = {
+      pomoWorkMins: s.pomoWorkMins,
+      pomoShortBreakMins: s.pomoShortBreakMins,
+      pomoLongBreakMins: s.pomoLongBreakMins,
+      pomoAutoBreak: s.pomoAutoBreak,
+      ambientSound: s.ambientSound,
+      ambientVolume: clamped,
+    };
+    savePomoPrefs(next);
+    ambientAudio.setVolume(clamped);
+    set({ ambientVolume: clamped });
+  },
+
+  bumpFocusSessionSeq: () =>
+    set((prev) => ({ lastSessionRecordedSeq: prev.lastSessionRecordedSeq + 1 })),
 
   setBreakReminderMins: (mins) => {
     get().setBreakConfig({ breakReminderMins: mins });

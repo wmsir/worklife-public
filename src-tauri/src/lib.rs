@@ -1,6 +1,7 @@
 mod attendance;
 mod backup;
 mod break_lock;
+mod focus_timeline;
 mod keep_alive;
 mod life;
 mod login;
@@ -394,6 +395,12 @@ pub fn run() {
             workspaces::import_company_pack,
             workspaces::list_installed_packs,
             workspaces::open_plugins_dir,
+            focus_timeline::record_focus_session,
+            focus_timeline::delete_focus_session,
+            focus_timeline::get_focus_studio_data,
+            focus_timeline::upsert_timeline_block,
+            focus_timeline::delete_timeline_block,
+            focus_timeline::get_daily_summary,
         ])
         .run(tauri::generate_context!())
         .expect("error while building LifeWork application");

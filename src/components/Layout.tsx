@@ -35,6 +35,7 @@ import {
   Settings as SettingsIcon,
   SlidersHorizontal,
   StickyNote,
+  Timer,
   UserCircle2,
   Wallet,
   WifiOff,
@@ -463,6 +464,7 @@ export function Layout() {
   const breadcrumb = useMemo(() => {
     const p = location.pathname;
     if (p === "/today") return ["工作区", "今日焦点"];
+    if (p === "/focus") return ["工作区", "番茄专注工作室"];
     if (p === "/calendar") return ["工作区", "全景月历"];
     if (p === "/todos") return ["工作区", "全部待办"];
     if (p === "/notes") return ["工作区", "便签与片段"];
@@ -567,6 +569,12 @@ export function Layout() {
             active={location.pathname === "/today"}
             title="今日"
             icon={CalendarCheck2}
+          />
+          <NavIconLink
+            to="/focus"
+            active={location.pathname === "/focus"}
+            title="番茄专注工作室"
+            icon={Timer}
           />
           <NavIconLink
             to="/calendar"
@@ -800,6 +808,12 @@ export function Layout() {
             active={location.pathname === "/today"}
             icon={CalendarCheck2}
             label="今日"
+          />
+          <SidebarLink
+            to="/focus"
+            active={location.pathname === "/focus"}
+            icon={Timer}
+            label="番茄专注"
           />
           <SidebarLink
             to="/calendar"

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import {
+  ArrowUpRight,
   Check,
   Clock,
   Coffee,
@@ -16,12 +17,14 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
+import { isPersonalOnlyMode } from "../core/pluginRegistry";
 import {
   type StrictUnlockMode,
   evaluateWorkSchedule,
   formatStrictPolicySummary,
   formatWorkDaysSummary,
 } from "../lib/breakSchedule";
+import type { FocusDomain } from "../lib/types";
 import { useAppStore } from "../store/appStore";
 import { useFocusStore } from "../store/runtimeStore";
 
@@ -67,10 +70,11 @@ const FOCUS_PRESETS = [
 export function FocusTimerPill() {
   const navigate = useNavigate();
   const {
-    focusTodoId,
     focusTitle,
+    focusMode,
     focusSecondsLeft,
     focusRunning,
+    pomoAutoBreak,
     breakReminderMins,
     breakDurationMins,
     breakLockEnabled,
@@ -94,16 +98,18 @@ export function FocusTimerPill() {
     resumeFocus,
     stopFocus,
     tickFocus,
+    completeAndRecordFocus,
     setBreakConfig,
     toggleBreakPaused,
     resetBreakTimer,
     triggerBreakNow,
   } = useFocusStore(
     useShallow((s) => ({
-      focusTodoId: s.focusTodoId,
       focusTitle: s.focusTitle,
+      focusMode: s.focusMode,
       focusSecondsLeft: s.focusSecondsLeft,
       focusRunning: s.focusRunning,
+      pomoAutoBreak: s.pomoAutoBreak,
       breakReminderMins: s.breakReminderMins,
       breakDurationMins: s.breakDurationMins,
       breakLockEnabled: s.breakLockEnabled,
@@ -127,13 +133,20 @@ export function FocusTimerPill() {
       resumeFocus: s.resumeFocus,
       stopFocus: s.stopFocus,
       tickFocus: s.tickFocus,
+      completeAndRecordFocus: s.completeAndRecordFocus,
       setBreakConfig: s.setBreakConfig,
       toggleBreakPaused: s.toggleBreakPaused,
       resetBreakTimer: s.resetBreakTimer,
       triggerBreakNow: s.triggerBreakNow,
     })),
   );
-  const incrementTodoPomodoro = useAppStore((s) => s.incrementTodoPomodoro);
+  const { incrementTodoPomodoro, activeWorkspace } = useAppStore(
+    useShallow((s) => ({
+      incrementTodoPomodoro: s.incrementTodoPomodoro,
+      activeWorkspace: s.activeWorkspace,
+    })),
+  );
+  const personalMode = isPersonalOnlyMode(activeWorkspace);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number }>({
@@ -141,6 +154,9 @@ export function FocusTimerPill() {
     left: 16,
   });
   const [customTitle, setCustomTitle] = useState("");
+  const [quickDomain, setQuickDomain] = useState<FocusDomain>(() =>
+    personalMode ? "life" : "work",
+  );
   const [nowMs, setNowMs] = useState(() => Date.now());
   const boxRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -189,13 +205,37 @@ export function FocusTimerPill() {
       if (done) {
         playFocusBeep();
         const st = useFocusStore.getState();
-        const tid = st.focusTodoId;
-        const title = st.focusTitle;
-        st.stopFocus();
-        if (tid) {
-          incrementTodoPomodoro(tid).catch(() => {});
-        }
-        toast.success(`🍅 完成 1 个专注时段：${title || "专注计时"}`);
+        const wsId = useAppStore.getState().activeWorkspace?.id ?? null;
+        void st
+          .completeAndRecordFocus({
+            completed: true,
+            workspaceId: wsId,
+            onTodoIncrement: incrementTodoPomodoro,
+          })
+          .then((res) => {
+            if (res.mode === "focus") {
+              toast.success(`🍅 完成专注（${res.actualMins} 分钟）：${res.title}`, {
+                duration: 8000,
+                ...(!st.pomoAutoBreak && res.nextBreakMode && res.nextBreakMins
+                  ? {
+                      action: {
+                        label: `开始${res.nextBreakMode === "long_break" ? "长休" : "短休"} (${res.nextBreakMins}分)`,
+                        onClick: () => {
+                          useFocusStore.getState().startFocus(
+                            null,
+                            res.nextBreakMode === "long_break" ? "长休放松" : "短休护眼",
+                            res.nextBreakMins,
+                            { mode: res.nextBreakMode, domain: "self_care" },
+                          );
+                        },
+                      },
+                    }
+                  : {}),
+              });
+            } else {
+              toast.success("☕ 番茄休息结束，可以进入下一轮专注啦！");
+            }
+          });
       }
     }, 1000);
     return () => window.clearInterval(timer);
@@ -321,21 +361,46 @@ export function FocusTimerPill() {
     remainSecs <= preWarnSeconds;
 
   if (focusTitle || focusSecondsLeft > 0) {
+    const isBreak = focusMode !== "focus";
     return (
-      <div className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-rose-200 bg-rose-50/80 px-2.5 py-1 text-xs">
-        <span>🍅</span>
-        <span className="lw-nums font-mono font-semibold text-rose-700">
-          {String(Math.floor(focusSecondsLeft / 60)).padStart(2, "0")}:
-          {String(focusSecondsLeft % 60).padStart(2, "0")}
-        </span>
-        <span className="max-w-28 truncate text-rose-900 @[1040px]:max-w-36" title={focusTitle}>
-          {focusTitle}
-        </span>
+      <div
+        className={`flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs ${
+          isBreak
+            ? "border-emerald-200 bg-emerald-50/80"
+            : "border-rose-200 bg-rose-50/80"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => navigate("/focus")}
+          className="inline-flex items-center gap-1.5 hover:opacity-80"
+          title="打开番茄专注工作室"
+        >
+          <span>{isBreak ? "☕" : "🍅"}</span>
+          <span
+            className={`lw-nums font-mono font-semibold ${
+              isBreak ? "text-emerald-700" : "text-rose-700"
+            }`}
+          >
+            {String(Math.floor(focusSecondsLeft / 60)).padStart(2, "0")}:
+            {String(focusSecondsLeft % 60).padStart(2, "0")}
+          </span>
+          <span
+            className={`max-w-28 truncate @[1040px]:max-w-36 ${
+              isBreak ? "text-emerald-900" : "text-rose-900"
+            }`}
+            title={focusTitle}
+          >
+            {focusTitle}
+          </span>
+        </button>
         <button
           type="button"
           aria-label={focusRunning ? "暂停专注" : "继续专注"}
           onClick={() => (focusRunning ? pauseFocus() : resumeFocus())}
-          className="rounded p-0.5 text-rose-700 hover:bg-rose-100"
+          className={`rounded p-0.5 ${
+            isBreak ? "text-emerald-700 hover:bg-emerald-100" : "text-rose-700 hover:bg-rose-100"
+          }`}
           title={focusRunning ? "暂停" : "继续"}
         >
           {focusRunning ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
@@ -343,14 +408,21 @@ export function FocusTimerPill() {
         <button
           type="button"
           onClick={async () => {
-            if (focusTodoId) {
-              await incrementTodoPomodoro(focusTodoId).catch(() => {});
+            const res = await completeAndRecordFocus({
+              completed: true,
+              workspaceId: activeWorkspace?.id ?? null,
+              onTodoIncrement: incrementTodoPomodoro,
+            });
+            if (res.mode === "focus") {
+              toast.success(
+                `已记录 ${res.actualMins} 分钟专注 🍅${pomoAutoBreak ? "，自动进入休息" : ""}`,
+              );
+            } else {
+              toast.success("已结束休息");
             }
-            stopFocus();
-            toast.success("已记录 +1 🍅 专注");
           }}
           className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-emerald-700"
-          title="提前完成并记录 1 个番茄"
+          title={isBreak ? "结束休息" : "提前完成并记录到今日时间轴"}
         >
           <Check className="h-2.5 w-2.5" />
           <span>完成</span>
@@ -360,7 +432,7 @@ export function FocusTimerPill() {
           aria-label="结束专注计时"
           onClick={stopFocus}
           className="rounded p-0.5 text-slate-500 hover:bg-rose-100 hover:text-rose-700"
-          title="取消"
+          title="取消（不记录）"
         >
           <Square className="h-3 w-3" />
         </button>
@@ -442,12 +514,56 @@ export function FocusTimerPill() {
             style={{ top: popoverPos.top, left: popoverPos.left }}
             className="lw-popover-panel fixed z-40 max-h-[calc(100vh-76px)] w-[356px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xl"
           >
-          <div className="text-xs font-semibold text-slate-900">快速开启专注计时</div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-slate-900">快速开启专注计时</div>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                navigate("/focus");
+              }}
+              className="inline-flex items-center gap-0.5 rounded-lg bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-100"
+            >
+              <span>专注工作室</span>
+              <ArrowUpRight className="h-3 w-3" />
+            </button>
+          </div>
+          <div className="mt-2 flex items-center gap-1">
+            {(
+              [
+                ...(personalMode ? [] : [{ key: "work" as const, label: "工作" }]),
+                { key: "life" as const, label: "生活" },
+                { key: "self_care" as const, label: "自我修整" },
+              ] as const
+            ).map((d) => {
+              const effDomain: FocusDomain =
+                personalMode && quickDomain === "work" ? "life" : quickDomain;
+              const active = effDomain === d.key;
+              return (
+                <button
+                  key={d.key}
+                  type="button"
+                  onClick={() => setQuickDomain(d.key)}
+                  className={`rounded-lg px-2 py-0.5 text-[11px] font-medium transition ${
+                    active
+                      ? d.key === "work"
+                        ? "bg-blue-600 text-white"
+                        : d.key === "life"
+                          ? "bg-emerald-600 text-white"
+                          : "bg-violet-600 text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {d.label}
+                </button>
+              );
+            })}
+          </div>
           <input
             type="text"
             value={customTitle}
             onChange={(e) => setCustomTitle(e.target.value)}
-            placeholder="专注事项（可选，如：代码评审）"
+            placeholder="专注事项（可选，如：代码评审 / 阅读）"
             className="mt-2 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
           />
           <div className="mt-2 grid grid-cols-2 gap-1.5">
@@ -456,7 +572,16 @@ export function FocusTimerPill() {
                 key={p.mins}
                 type="button"
                 onClick={() => {
-                  startFocus(null, customTitle.trim() || p.desc, p.mins);
+                  const effDomain: FocusDomain =
+                    p.mins === 5
+                      ? "self_care"
+                      : personalMode && quickDomain === "work"
+                        ? "life"
+                        : quickDomain;
+                  startFocus(null, customTitle.trim() || p.desc, p.mins, {
+                    domain: effDomain,
+                    mode: p.mins === 5 ? "short_break" : "focus",
+                  });
                   setCustomTitle("");
                   setMenuOpen(false);
                 }}

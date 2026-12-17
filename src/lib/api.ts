@@ -19,9 +19,12 @@ import type {
   CreateProjectTaskInput,
   CreateTaskSqlPairInput,
   CreateTaskSqlPairResult,
+  DailySummaryPayload,
   DevopsSessionExpiredEvent,
   FinanceData,
   FinanceTransaction,
+  FocusSession,
+  FocusStudioData,
   Habit,
   InstalledExternalPack,
   JournalEntry,
@@ -52,6 +55,7 @@ import type {
   Template,
   TencentDocPublishRecord,
   TencentDocsConfig,
+  TimelineEvent,
   Todo,
   ToggleTodoResult,
   WebhookPushResult,
@@ -630,6 +634,19 @@ export const api = {
     invoke<WorkspaceRegistryState>("import_company_pack", { packJson, activate }),
   listInstalledPacks: () => invoke<InstalledExternalPack[]>("list_installed_packs"),
   openPluginsDir: () => invoke<void>("open_plugins_dir"),
+
+  // Pomodoro Focus Studio & Unified Daily Timeline
+  recordFocusSession: (session: FocusSession) =>
+    invoke<FocusStudioData>("record_focus_session", { session }),
+  deleteFocusSession: (id: string) =>
+    invoke<FocusStudioData>("delete_focus_session", { id }),
+  getFocusStudioData: () => invoke<FocusStudioData>("get_focus_studio_data"),
+  upsertTimelineBlock: (event: TimelineEvent) =>
+    invoke<DailySummaryPayload>("upsert_timeline_block", { event }),
+  deleteTimelineBlock: (date: string, id: string) =>
+    invoke<DailySummaryPayload>("delete_timeline_block", { date, id }),
+  getDailySummary: (date: string) =>
+    invoke<DailySummaryPayload>("get_daily_summary", { date }),
 };
 
 export async function wtCall<T = unknown>(
