@@ -45,6 +45,9 @@ const LifeJournalPage = lazy(() =>
 const LifeOverviewPage = lazy(() =>
   import("./pages/LifeOverviewPage").then((m) => ({ default: m.LifeOverviewPage })),
 );
+const SelfCarePage = lazy(() =>
+  import("./pages/SelfCarePage").then((m) => ({ default: m.SelfCarePage })),
+);
 const NotesPage = lazy(() =>
   import("./pages/NotesPage").then((m) => ({ default: m.NotesPage })),
 );
@@ -373,6 +376,7 @@ export default function App() {
             <Route path="work/policy-preview" element={<WorkPolicyPreviewPage />} />
             <Route path="work/policy-pipeline" element={<WorkPolicyPipelinePage />} />
             <Route path="life/overview" element={<LifeOverviewPage />} />
+            <Route path="life/self-care" element={<SelfCarePage />} />
             <Route path="life/journal" element={<LifeJournalPage />} />
             <Route path="life/finance" element={<LifeFinancePage />} />
             <Route path="backup" element={<BackupPage />} />

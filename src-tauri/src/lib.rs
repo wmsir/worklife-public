@@ -7,6 +7,7 @@ mod life;
 mod login;
 mod policy_tools;
 mod project_fs;
+mod self_care;
 mod settings;
 mod sidecar;
 mod store;
@@ -401,6 +402,12 @@ pub fn run() {
             focus_timeline::upsert_timeline_block,
             focus_timeline::delete_timeline_block,
             focus_timeline::get_daily_summary,
+            self_care::get_self_care_overview,
+            self_care::save_self_care_config,
+            self_care::log_self_care_action,
+            self_care::upsert_maintenance_item,
+            self_care::complete_maintenance_item,
+            self_care::delete_maintenance_item,
         ])
         .run(tauri::generate_context!())
         .expect("error while building LifeWork application");

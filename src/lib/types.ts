@@ -1088,3 +1088,56 @@ export interface DailySummaryPayload {
   workReportMd: string;
   fullReviewMd: string;
 }
+
+export interface SelfCareConfig {
+  waterGoalMl: number;
+  cupSizeMl: number;
+  eyeRestGoal: number;
+}
+
+export interface SelfCareResetEntry {
+  id: string;
+  time: string;
+  kind: "eye" | "stretch" | "breathe" | "walk" | string;
+  title: string;
+  mins: number;
+}
+
+export interface SelfCareDayLog {
+  date: string;
+  waterMl: number;
+  waterCups: number;
+  waterEvents: string[];
+  eyeRestCount: number;
+  stretchCount: number;
+  breathingMins: number;
+  breathingCount: number;
+  walkCount: number;
+  energyLevel: number;
+  moodTag: string;
+  resetLog: SelfCareResetEntry[];
+}
+
+export interface MaintenanceItem {
+  id: string;
+  name: string;
+  category: string;
+  cycleDays: number;
+  lastDoneDate: string;
+  nextDueDate: string;
+  note: string;
+  cost?: number | null;
+  history: string[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SelfCareOverviewPayload {
+  today: string;
+  config: SelfCareConfig;
+  todayLog: SelfCareDayLog;
+  recent7d: SelfCareDayLog[];
+  maintenance: MaintenanceItem[];
+  overdueMaintenanceCount: number;
+  dueSoonMaintenanceCount: number;
+}

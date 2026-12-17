@@ -52,7 +52,8 @@ function domainBadgeCls(domain: FocusDomain): string {
 }
 
 function dotCls(ev: TimelineEvent): string {
-  if (ev.source === "focus") return "bg-rose-500";
+  if (ev.source === "focus" || ev.source === "pomodoro") return "bg-rose-500";
+  if (ev.source === "self_care") return "bg-violet-500";
   if (ev.source === "attendance") return "bg-amber-500";
   if (ev.source === "habit") return "bg-emerald-500";
   if (ev.source === "journal") return "bg-indigo-500";
@@ -64,9 +65,13 @@ function dotCls(ev: TimelineEvent): string {
 function sourceBadge(source: string): { label: string; icon: typeof Clock; cls: string } {
   switch (source) {
     case "focus":
+    case "pomodoro":
       return { label: "番茄专注", icon: Timer, cls: "bg-rose-50 text-rose-700" };
     case "manual":
+    case "manual_block":
       return { label: "时间块", icon: Clock, cls: "bg-slate-100 text-slate-700" };
+    case "self_care":
+      return { label: "身心修整", icon: Sparkles, cls: "bg-violet-50 text-violet-700" };
     case "todo":
       return { label: "待办事项", icon: CheckCircle2, cls: "bg-blue-50 text-blue-700" };
     case "habit":

@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::attendance::load_attendance_config_from_root;
 use crate::life::{load_habits_from_root, read_journal_in_root};
+use crate::self_care::load_self_care_day_in_root;
 use crate::settings::data_root_dir;
 use crate::store::{
     atomic_write_json, load_projects_from_root, load_todos_from_root, meta_dir, now_iso,
@@ -199,6 +200,12 @@ fn hhmm_to_mins(s: &str) -> Option<u32> {
 
 fn trim_hhmm(raw: &str) -> String {
     let t = raw.trim();
+    if let Some(pos) = t.find('T').or_else(|| t.find(' ')) {
+        let rest = &t[pos + 1..];
+        if rest.len() >= 5 && rest.as_bytes()[2] == b':' {
+            return rest[..5].to_string();
+        }
+    }
     if t.len() >= 5 && t.as_bytes()[2] == b':' {
         t[..5].to_string()
     } else {
@@ -570,8 +577,8 @@ pub fn build_daily_summary_from_root(
             events.push(TimelineEvent {
                 id: format!("pomo:{}", s.id),
                 date: valid_date.clone(),
-                start_time: s.started_at,
-                end_time: s.ended_at,
+                start_time: trim_hhmm(&s.started_at),
+                end_time: trim_hhmm(&s.ended_at),
                 duration_mins: s.actual_mins,
                 domain: s.domain,
                 source: "pomodoro".to_string(),
@@ -744,6 +751,80 @@ pub fn build_daily_summary_from_root(
                 workspace_id: None,
                 created_at: String::new(),
             });
+        }
+    }
+
+    // 5.5 Self-Care hydration, breathing, eye-rest & stretch records
+    let mut self_care_notes: Vec<String> = Vec::new();
+    if let Some(sc) = load_self_care_day_in_root(root, &valid_date) {
+        if sc.has_activity() {
+            for r in &sc.reset_log {
+                self_care_mins = self_care_mins.saturating_add(r.mins);
+                let kind_tag = match r.kind.as_str() {
+                    "eye" => "护眼",
+                    "stretch" => "拉伸",
+                    "breathe" => "呼吸",
+                    "walk" => "走动",
+                    _ => "修整",
+                };
+                events.push(TimelineEvent {
+                    id: format!("sc:{}", r.id),
+                    date: valid_date.clone(),
+                    start_time: trim_hhmm(&r.time),
+                    end_time: String::new(),
+                    duration_mins: r.mins,
+                    domain: "self_care".to_string(),
+                    source: "self_care".to_string(),
+                    title: r.title.clone(),
+                    detail: format!("身心微修整 · {} 分钟", r.mins),
+                    ref_id: Some(r.id.clone()),
+                    tags: vec![kind_tag.to_string()],
+                    completed: true,
+                    editable: false,
+                    workspace_id: None,
+                    created_at: String::new(),
+                });
+            }
+            if sc.water_ml > 0 {
+                let last_time = sc.water_events.last().cloned().unwrap_or_default();
+                let water_desc = format!("饮水 {} ml（{} 杯）", sc.water_ml, sc.water_cups);
+                self_care_notes.push(water_desc.clone());
+                events.push(TimelineEvent {
+                    id: format!("sc-water:{valid_date}"),
+                    date: valid_date.clone(),
+                    start_time: trim_hhmm(&last_time),
+                    end_time: String::new(),
+                    duration_mins: 0,
+                    domain: "self_care".to_string(),
+                    source: "self_care".to_string(),
+                    title: format!("今日饮水打卡：{water_desc}"),
+                    detail: if sc.energy_level > 0 {
+                        format!(
+                            "精力状态 {}/5{}",
+                            sc.energy_level,
+                            if sc.mood_tag.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · {}", sc.mood_tag)
+                            }
+                        )
+                    } else {
+                        "保持水分补给".to_string()
+                    },
+                    ref_id: None,
+                    tags: vec!["饮水".to_string()],
+                    completed: true,
+                    editable: false,
+                    workspace_id: None,
+                    created_at: String::new(),
+                });
+            }
+            if sc.breathing_count > 0 || sc.eye_rest_count > 0 || sc.stretch_count > 0 {
+                self_care_notes.push(format!(
+                    "呼吸 {} 次({}m) / 护眼 {} 次 / 拉伸 {} 次",
+                    sc.breathing_count, sc.breathing_mins, sc.eye_rest_count, sc.stretch_count
+                ));
+            }
         }
     }
 
@@ -928,14 +1009,18 @@ pub fn build_daily_summary_from_root(
     } else {
         full_lines.extend(timeline_rows);
     }
-    if !life_done_titles.is_empty() || !checked_habit_names.is_empty() {
+    if !life_done_titles.is_empty() || !checked_habit_names.is_empty() || !self_care_notes.is_empty()
+    {
         full_lines.push(String::new());
-        full_lines.push("### 🌱 生活与习惯成果".to_string());
+        full_lines.push("### 🌱 生活、习惯与身心修整".to_string());
         for t in &life_done_titles {
             full_lines.push(format!("- [完成] {t}"));
         }
         if !checked_habit_names.is_empty() {
             full_lines.push(format!("- 习惯打卡：{}", checked_habit_names.join("、")));
+        }
+        if !self_care_notes.is_empty() {
+            full_lines.push(format!("- 身心修整：{}", self_care_notes.join("；")));
         }
     }
     let full_review_md = full_lines.join("\n");

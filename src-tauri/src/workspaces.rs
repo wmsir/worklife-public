@@ -22,6 +22,7 @@ pub const PLUGIN_ATTENDANCE: &str = "builtin.pack.attendance";
 pub const PLUGIN_INSURANCE_POLICY: &str = "builtin.pack.insurance_policy";
 pub const PLUGIN_TENCENT_DOCS: &str = "builtin.pack.tencent_docs";
 pub const PLUGIN_WECHAT_NOTIFY: &str = "builtin.pack.wechat";
+pub const PLUGIN_DEVTOOLS: &str = "builtin.pack.devtools";
 
 pub const WORKSPACE_PERSONAL_ID: &str = "personal";
 pub const WORKSPACE_GENERIC_ID: &str = "generic-work";
@@ -165,6 +166,7 @@ pub fn all_builtin_plugins() -> Vec<String> {
     vec![
         PLUGIN_WORK_LEDGER.to_string(),
         PLUGIN_WORK_WEEKLY.to_string(),
+        PLUGIN_DEVTOOLS.to_string(),
         PLUGIN_DEVOPS.to_string(),
         PLUGIN_ATTENDANCE.to_string(),
         PLUGIN_INSURANCE_POLICY.to_string(),
@@ -177,6 +179,7 @@ pub fn generic_work_plugins() -> Vec<String> {
     vec![
         PLUGIN_WORK_LEDGER.to_string(),
         PLUGIN_WORK_WEEKLY.to_string(),
+        PLUGIN_DEVTOOLS.to_string(),
     ]
 }
 
@@ -204,7 +207,7 @@ fn sanitize_profile_id(raw: &str) -> String {
 pub fn default_workspace_registry() -> WorkspaceRegistryState {
     let now = now_iso();
     WorkspaceRegistryState {
-        schema_version: 1,
+        schema_version: 2,
         active_workspace_id: WORKSPACE_ENTERPRISE_ID.to_string(),
         profiles: vec![
             WorkspaceProfile {
@@ -284,8 +287,9 @@ pub fn external_plugins_dir(root: &Path) -> PathBuf {
 }
 
 fn normalize_registry(state: &mut WorkspaceRegistryState) {
-    if state.schema_version == 0 {
-        state.schema_version = 1;
+    let needs_v2_devtools_migration = state.schema_version < 2;
+    if state.schema_version < 2 {
+        state.schema_version = 2;
     }
     if state.profiles.is_empty() {
         *state = default_workspace_registry();
@@ -294,6 +298,12 @@ fn normalize_registry(state: &mut WorkspaceRegistryState) {
     for p in &mut state.profiles {
         if p.mode == "personal" {
             p.enabled_plugins.clear();
+        } else if needs_v2_devtools_migration
+            && !p.enabled_plugins.iter().any(|id| id == PLUGIN_DEVTOOLS)
+            && (p.enabled_plugins.iter().any(|id| id == PLUGIN_WORK_LEDGER)
+                || p.enabled_plugins.iter().any(|id| id == PLUGIN_DEVOPS))
+        {
+            p.enabled_plugins.push(PLUGIN_DEVTOOLS.to_string());
         }
         p.rd_ratio_target = p.rd_ratio_target.clamp(0.1, 0.9);
         if p.work_start_time.trim().is_empty() {

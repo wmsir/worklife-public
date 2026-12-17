@@ -20,6 +20,7 @@ import {
   FolderArchive,
   Globe,
   Heart,
+  HeartPulse,
   Keyboard,
   Layers,
   ListTodo,
@@ -78,6 +79,7 @@ import { useMonthlyMissStore, useWorkQueryCacheStore } from "../store/runtimeSto
 
 const LIFE_SUB_NAV = [
   { label: "生活概览与习惯", path: "/life/overview", icon: Heart },
+  { label: "身心修整与保养", path: "/life/self-care", icon: HeartPulse },
   { label: "每日简记与复盘", path: "/life/journal", icon: BookOpen },
   { label: "轻记账与预算", path: "/life/finance", icon: Wallet },
   { label: "生活待办与文件夹", path: "/project/life", icon: CheckSquare },
@@ -476,6 +478,7 @@ export function Layout() {
     if (p === "/workspaces") return ["系统", "工作空间与插件中心"];
     if (p === "/settings") return ["系统", "设置"];
     if (p === "/life/overview") return ["生活", "生活概览与习惯"];
+    if (p === "/life/self-care") return ["生活", "身心修整与周期保养"];
     if (p === "/life/journal") return ["生活", "每日简记与复盘"];
     if (p === "/life/finance") return ["生活", "轻记账与预算"];
     if (p === "/work/overview") return ["工作", "概览"];
@@ -635,9 +638,15 @@ export function Layout() {
           )}
           <NavIconLink
             to="/life/overview"
-            active={location.pathname.startsWith("/life/")}
+            active={location.pathname === "/life/overview" || location.pathname === "/life/journal" || location.pathname === "/life/finance"}
             title="生活概览"
             icon={Heart}
+          />
+          <NavIconLink
+            to="/life/self-care"
+            active={location.pathname === "/life/self-care"}
+            title="身心修整与周期保养"
+            icon={HeartPulse}
           />
           <NavIconLink
             to="/backup"

@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   Calendar,
   Clock,
   Code2,
   Copy,
+  ExternalLink,
   FileText,
+  HeartPulse,
   KeyRound,
+  Layers,
   Pause,
   Play,
   RefreshCw,
@@ -14,14 +18,18 @@ import {
   Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
+import { DevCronNetPanel } from "../components/toolbox/DevCronNetPanel";
+import { DevTextRegexPanel } from "../components/toolbox/DevTextRegexPanel";
+import { LifeFinanceCalculatorsPanel } from "../components/toolbox/LifeFinanceCalculatorsPanel";
 import { SegmentedTabs } from "../components/UiKit";
+import { isPluginEnabled, PLUGIN_DEVTOOLS } from "../core/pluginRegistry";
 import { api } from "../lib/api";
 import { addDaysYmd, diffDaysYmd, formatYmd, todayYmd } from "../lib/date";
 import { getLunarAlmanac } from "../lib/lunar";
 import type { CnDayInfo } from "../lib/types";
 import { useAppStore } from "../store/appStore";
 
-type ToolTab = "time" | "batch" | "json" | "encode";
+type ToolTab = "life" | "time" | "batch" | "json" | "encode" | "diff_regex" | "cron_net";
 
 function formatLocalDateTime(ms: number): string {
   const d = new Date(ms);
@@ -105,8 +113,28 @@ function isDefaultWorkday(ymd: string): boolean {
 }
 
 export function ToolboxPage() {
-  const [tab, setTab] = useState<ToolTab>("time");
+  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const devtoolsEnabled = isPluginEnabled(activeWorkspace, PLUGIN_DEVTOOLS);
+  const [tab, setTab] = useState<ToolTab>("life");
   const today = todayYmd();
+
+  const tabItems = useMemo<{ value: ToolTab; label: string }[]>(() => {
+    const core: { value: ToolTab; label: string }[] = [
+      { value: "life", label: "生活财务与健康" },
+      { value: "time", label: "时间戳与工作日" },
+      { value: "encode", label: "编码 · UUID · 大写金额" },
+    ];
+    if (!devtoolsEnabled) return core;
+    return [
+      ...core,
+      { value: "batch", label: "单号 SQL 拼接" },
+      { value: "json", label: "JSON 美化" },
+      { value: "diff_regex", label: "Diff · 正则 · JWT/密码" },
+      { value: "cron_net", label: "Cron · 实体 · CIDR/端口" },
+    ];
+  }, [devtoolsEnabled]);
+
+  const effectiveTab: ToolTab = tabItems.some((item) => item.value === tab) ? tab : "life";
 
   // ---- Tab 1: Time & Workday Calculator ----
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -123,14 +151,14 @@ export function ToolboxPage() {
   const [cnMonthCache, setCnMonthCache] = useState<Record<string, CnDayInfo>>({});
 
   useEffect(() => {
-    if (!clockRunning || tab !== "time") return;
+    if (!clockRunning || effectiveTab !== "time") return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [clockRunning, tab]);
+  }, [clockRunning, effectiveTab]);
 
   // Fetch Chinese holiday info for months used in workday calculations
   useEffect(() => {
-    if (tab !== "time") return;
+    if (effectiveTab !== "time") return;
     const months = new Set<string>();
     for (const ymd of [rangeStart, rangeEnd, shiftBaseDate]) {
       if (/^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
@@ -177,7 +205,7 @@ export function ToolboxPage() {
     return () => {
       cancelled = true;
     };
-  }, [tab, rangeStart, rangeEnd, shiftBaseDate, shiftDelta]);
+  }, [effectiveTab, rangeStart, rangeEnd, shiftBaseDate, shiftDelta]);
 
   const parsedTsResult = useMemo(() => {
     const clean = tsInput.trim();
@@ -436,33 +464,66 @@ export function ToolboxPage() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 pb-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-            <Wrench className="h-4.5 w-4.5" />
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+              <Wrench className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-xl font-bold text-slate-900">个人工具与百宝箱</h1>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                  {devtoolsEnabled ? "生活核心 + fwpt.cn 研发工具包已启用" : "纯净生活模式工具集"}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500">
+                融合 fwpt.cn 高频离线工具：生活财务测算、时间戳/工作日、Diff/正则/JWT/密码、Cron/实体生成与网络速查，支持插件化按需插拔。
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-xl font-bold text-slate-900">常用百宝箱</h1>
-            <p className="mt-0.5 text-xs text-slate-500">
-              高频实用小工具集成：时间戳转换、工作日推算、单号去重 SQL 拼接、JSON 美化与编码/金额转换。
-            </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/life/self-care"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+            >
+              <HeartPulse className="h-3.5 w-3.5" />
+              <span>身心修整与保养</span>
+            </Link>
+            {!devtoolsEnabled && (
+              <Link
+                to="/workspaces"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-100"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span>开启研发工具插件</span>
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                void api.openExternalUrl("https://fwpt.cn/tools").catch((e) => toast.error(String(e)));
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              title="在浏览器打开 fwpt.cn 71合1 完整工具箱"
+            >
+              <span>fwpt.cn 工具箱</span>
+              <ExternalLink className="h-3 w-3" />
+            </button>
           </div>
         </div>
 
-        <SegmentedTabs
-          value={tab}
-          onChange={setTab}
-          items={[
-            { value: "time", label: "时间戳与工作日" },
-            { value: "batch", label: "单号去重与 SQL 拼接" },
-            { value: "json", label: "JSON 美化与校验" },
-            { value: "encode", label: "编码 · UUID · 大写金额" },
-          ]}
-        />
+        <div className="overflow-x-auto pb-1">
+          <SegmentedTabs value={effectiveTab} onChange={setTab} items={tabItems} />
+        </div>
       </div>
 
+      {/* Tab 0: 生活财务、健康与决策工具（纯离线，全模式可用） */}
+      {effectiveTab === "life" && <LifeFinanceCalculatorsPanel />}
+
       {/* Tab 1: 时间戳与工作日计算 */}
-      {tab === "time" && (
+      {effectiveTab === "time" && (
         <div className="space-y-4">
           {/* 实时时间条 */}
           <section className="lw-card lw-nums flex flex-wrap items-center justify-between gap-3 p-4">
@@ -769,7 +830,7 @@ export function ToolboxPage() {
       )}
 
       {/* Tab 2: 多行单号去重与 SQL 拼接 */}
-      {tab === "batch" && (
+      {effectiveTab === "batch" && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <section className="lw-card flex flex-col space-y-3 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -902,7 +963,7 @@ export function ToolboxPage() {
       )}
 
       {/* Tab 3: JSON 美化与校验 */}
-      {tab === "json" && (
+      {effectiveTab === "json" && (
         <section className="lw-card space-y-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -998,7 +1059,7 @@ export function ToolboxPage() {
       )}
 
       {/* Tab 4: 编码 · UUID · 大写金额 */}
-      {tab === "encode" && (
+      {effectiveTab === "encode" && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* 人民币大写金额 */}
           <section className="lw-card space-y-3 p-4">
@@ -1182,6 +1243,11 @@ export function ToolboxPage() {
           </section>
         </div>
       )}
+      {/* Tab 5: 文本 Diff · 正则工作室 · JWT / SHA / 强密码 (DevTools 插件) */}
+      {effectiveTab === "diff_regex" && devtoolsEnabled && <DevTextRegexPanel />}
+
+      {/* Tab 6: Cron 预测 · JSON 转实体 · CIDR / 端口 / HTTP 字典 (DevTools 插件) */}
+      {effectiveTab === "cron_net" && devtoolsEnabled && <DevCronNetPanel />}
     </div>
   );
 }

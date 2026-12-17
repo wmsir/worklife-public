@@ -3,6 +3,7 @@ import {
   Building2,
   CheckSquare,
   ClipboardCheck,
+  Code2,
   FileSearch,
   FileSpreadsheet,
   FileText,
@@ -21,6 +22,7 @@ import type { CustomWorkspaceLink, WorkspaceProfile } from "../lib/types";
 
 export const PLUGIN_WORK_LEDGER = "builtin.work.ledger";
 export const PLUGIN_WORK_WEEKLY = "builtin.work.weekly";
+export const PLUGIN_DEVTOOLS = "builtin.pack.devtools";
 export const PLUGIN_DEVOPS = "builtin.pack.devops";
 export const PLUGIN_ATTENDANCE = "builtin.pack.attendance";
 export const PLUGIN_INSURANCE_POLICY = "builtin.pack.insurance_policy";
@@ -95,6 +97,21 @@ export const BUILTIN_PLUGINS: PluginDefinition[] = [
         pluginId: PLUGIN_WORK_WEEKLY,
       },
     ],
+  },
+  {
+    id: PLUGIN_DEVTOOLS,
+    name: "开发者离线工具包（fwpt.cn 融入）",
+    shortName: "研发工具包",
+    category: "work-core",
+    categoryLabel: "通用效率插件",
+    description:
+      "内置纯离线研发工具套件：单号 SQL 拼接、JSON 转 TS/Java/Go 实体与 CSV 互转、文本 Diff 对比、正则工作室、JWT/SHA 散列/强密码生成、Cron 未来执行预测及 CIDR/端口/HTTP 状态码速查。",
+    icon: Code2,
+    badgeColor: "violet",
+    companySpecific: false,
+    slots: ["常用百宝箱研发标签页"],
+    routes: [],
+    workNavItems: [],
   },
   {
     id: PLUGIN_DEVOPS,

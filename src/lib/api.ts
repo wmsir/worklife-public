@@ -30,6 +30,7 @@ import type {
   JournalEntry,
   JournalSummary,
   LoginWindowResult,
+  MaintenanceItem,
   McpConnectionTestResult,
   McpToolCallResult,
   MouseNudgeResult,
@@ -45,6 +46,8 @@ import type {
   ProjectKind,
   RecordTaskBranchInput,
   RecurringBill,
+  SelfCareConfig,
+  SelfCareOverviewPayload,
   Settings,
   SmartsheetWebhookProfile,
   TaskRecord,
@@ -647,6 +650,34 @@ export const api = {
     invoke<DailySummaryPayload>("delete_timeline_block", { date, id }),
   getDailySummary: (date: string) =>
     invoke<DailySummaryPayload>("get_daily_summary", { date }),
+
+  // Personal Self-Care & Maintenance Studio
+  getSelfCareOverview: () => invoke<SelfCareOverviewPayload>("get_self_care_overview"),
+  saveSelfCareConfig: (config: SelfCareConfig) =>
+    invoke<SelfCareOverviewPayload>("save_self_care_config", { config }),
+  logSelfCareAction: (input: {
+    date?: string | null;
+    kind: "water" | "eye" | "stretch" | "breathe" | "walk" | "energy";
+    amount?: number | null;
+    title?: string | null;
+    mins?: number | null;
+  }) =>
+    invoke<SelfCareOverviewPayload>("log_self_care_action", {
+      date: input.date ?? null,
+      kind: input.kind,
+      amount: input.amount ?? null,
+      title: input.title ?? null,
+      mins: input.mins ?? null,
+    }),
+  upsertMaintenanceItem: (item: MaintenanceItem) =>
+    invoke<SelfCareOverviewPayload>("upsert_maintenance_item", { item }),
+  completeMaintenanceItem: (id: string, doneDate?: string | null) =>
+    invoke<SelfCareOverviewPayload>("complete_maintenance_item", {
+      id,
+      doneDate: doneDate ?? null,
+    }),
+  deleteMaintenanceItem: (id: string) =>
+    invoke<SelfCareOverviewPayload>("delete_maintenance_item", { id }),
 };
 
 export async function wtCall<T = unknown>(

@@ -17,6 +17,7 @@ import {
   Folder,
   FolderArchive,
   Heart,
+  HeartPulse,
   Layers,
   NotebookPen,
   Play,
@@ -190,6 +191,18 @@ export function CommandPaletteModal({
         },
       },
       {
+        id: "act-self-care",
+        group: "快捷操作",
+        title: "身心修整与周期保养（呼吸 / 饮水 / 护眼 / 保养台账）",
+        subtitle: "4-7-8/方块呼吸引导、今日饮水打卡、护眼拉伸与物品/健康周期续期",
+        keywords: "self care breathe water eye stretch maintenance 呼吸 饮水 护眼 拉伸 保养 修整",
+        icon: HeartPulse,
+        action: () => {
+          onClose();
+          navigate("/life/self-care");
+        },
+      },
+      {
         id: "act-journal",
         group: "快捷操作",
         title: "撰写今日生活日记与复盘",
@@ -309,6 +322,7 @@ export function CommandPaletteModal({
       { id: "pg-policy-preview", path: "/work/policy-preview", group: "页面跳转", title: "保函/保单预览（接口调试 & PDF 预览）", keywords: "policy guarantee pdf preview 保函 保单 预览", icon: FileSearch, action: () => { onClose(); navigate("/work/policy-preview"); } },
       { id: "pg-policy-pipeline", path: "/work/policy-pipeline", group: "页面跳转", title: "一键出单流水线（清缓存 + 预览保单）", keywords: "policy pipeline chudan cache 出单 流水线 缓存", icon: Zap, action: () => { onClose(); navigate("/work/policy-pipeline"); } },
       { id: "pg-life-ov", path: "/life/overview", group: "页面跳转", title: "生活概览与习惯打卡", keywords: "life habits countdowns 生活 习惯 倒数日", icon: Heart, action: () => { onClose(); navigate("/life/overview"); } },
+      { id: "pg-life-care", path: "/life/self-care", group: "页面跳转", title: "身心修整与周期保养", keywords: "self care breathe water maintenance 呼吸 饮水 保养 修整", icon: HeartPulse, action: () => { onClose(); navigate("/life/self-care"); } },
       { id: "pg-api-cfg", path: "/api-config", group: "页面跳转", title: "接口配置与参数规则（修改 IP / 路径 / 参数即时生效）", keywords: "api ip port url config rules 接口 配置 规则 端口 参数", icon: SlidersHorizontal, action: () => { onClose(); navigate("/api-config"); } },
       { id: "pg-settings", path: "/settings", group: "页面跳转", title: "系统设置与本地目录", keywords: "settings shezhi 设置 企微 配置", icon: Settings, action: () => { onClose(); navigate("/settings"); } },
     ];
