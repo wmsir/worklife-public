@@ -1,7 +1,14 @@
 import { create } from "zustand";
 import { api } from "../lib/api";
 import { getProjectDescendantIds } from "../lib/projects";
-import { useFocusStore, useLogStore } from "./runtimeStore";
+import { isPluginEnabled, PLUGIN_ATTENDANCE, PLUGIN_DEVOPS } from "../core/pluginRegistry";
+import {
+  useAttendanceStore,
+  useFocusStore,
+  useLogStore,
+  useMonthlyMissStore,
+  useWorkQueryCacheStore,
+} from "./runtimeStore";
 import type {
   BackupConfig,
   BackupRecord,
@@ -25,7 +32,20 @@ import type {
   Todo,
   ToggleTodoResult,
   WhoamiResult,
+  WorkspaceProfile,
+  WorkspaceRegistryState,
 } from "../lib/types";
+
+function resolveActiveWorkspace(
+  state: WorkspaceRegistryState | null,
+): WorkspaceProfile | null {
+  if (!state || state.profiles.length === 0) return null;
+  return (
+    state.profiles.find((p) => p.id === state.activeWorkspaceId) ??
+    state.profiles[0] ??
+    null
+  );
+}
 
 const taskUpdateSeq = new Map<string, number>();
 
@@ -36,6 +56,8 @@ interface AppState {
   lastUpdated: string;
 
   settings: Settings | null;
+  workspaceState: WorkspaceRegistryState | null;
+  activeWorkspace: WorkspaceProfile | null;
   user: WhoamiResult | null;
   sessionExpiredNotice: DevopsSessionExpiredEvent | null;
   devopsLoginRequestSeq: number;
@@ -64,6 +86,21 @@ interface AppState {
   refreshSettings: () => Promise<void>;
   saveSettings: (settings: Settings) => Promise<Settings>;
   chooseDataRoot: (path: string) => Promise<Settings>;
+
+  refreshWorkspaces: () => Promise<WorkspaceRegistryState>;
+  setWorkspaceState: (ws: WorkspaceRegistryState) => void;
+  switchWorkspace: (profileId: string) => Promise<WorkspaceRegistryState>;
+  upsertWorkspace: (profile: WorkspaceProfile) => Promise<WorkspaceRegistryState>;
+  deleteWorkspace: (profileId: string) => Promise<WorkspaceRegistryState>;
+  toggleWorkspacePlugin: (
+    profileId: string,
+    pluginId: string,
+    enabled: boolean,
+  ) => Promise<WorkspaceRegistryState>;
+  importCompanyPack: (
+    packJson: string,
+    activate?: boolean,
+  ) => Promise<WorkspaceRegistryState>;
 
   refreshProjects: () => Promise<void>;
   createProject: (input: {
@@ -151,6 +188,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   lastUpdated: nowTimeStr(),
 
   settings: null,
+  workspaceState: null,
+  activeWorkspace: null,
   user: null,
   sessionExpiredNotice: null,
   devopsLoginRequestSeq: 0,
@@ -190,6 +229,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const [
         settings,
+        workspaceState,
         projects,
         todos,
         templates,
@@ -201,6 +241,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         finance,
       ] = await Promise.all([
         api.getSettings(),
+        api.getWorkspaces().catch(() => null),
         api.listProjects(),
         api.listTodos({ includeDone: true }),
         api.listTemplates(),
@@ -213,6 +254,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       ]);
       set({
         settings,
+        workspaceState,
+        activeWorkspace: resolveActiveWorkspace(workspaceState),
         projects,
         todos,
         templates,
@@ -260,6 +303,113 @@ export const useAppStore = create<AppState>((set, get) => ({
     } finally {
       set({ loading: false });
     }
+  },
+
+  refreshWorkspaces: async () => {
+    const ws = await api.getWorkspaces();
+    set({
+      workspaceState: ws,
+      activeWorkspace: resolveActiveWorkspace(ws),
+    });
+    return ws;
+  },
+
+  setWorkspaceState: (ws) =>
+    set({
+      workspaceState: ws,
+      activeWorkspace: resolveActiveWorkspace(ws),
+    }),
+
+  switchWorkspace: async (profileId) => {
+    const ws = await api.switchWorkspace(profileId);
+    const active = resolveActiveWorkspace(ws);
+    const nextSettings = await api.getSettings().catch(() => get().settings);
+    set({
+      workspaceState: ws,
+      activeWorkspace: active,
+      settings: nextSettings,
+      user: null,
+      sessionExpiredNotice: null,
+    });
+    useMonthlyMissStore.getState().resetMonthlyMiss();
+    useWorkQueryCacheStore.getState().syncOwner(null);
+
+    if (isPluginEnabled(active, PLUGIN_ATTENDANCE)) {
+      void useAttendanceStore.getState().bootstrapAttendance();
+    } else {
+      useAttendanceStore.getState().setAttendanceSnapshot(null);
+    }
+
+    if (isPluginEnabled(active, PLUGIN_DEVOPS) && nextSettings?.cookies?.length) {
+      api
+        .whoami()
+        .then((who) => set({ user: who }))
+        .catch(() => {});
+    }
+    return ws;
+  },
+
+  upsertWorkspace: async (profile) => {
+    const ws = await api.upsertWorkspace(profile);
+    set({
+      workspaceState: ws,
+      activeWorkspace: resolveActiveWorkspace(ws),
+    });
+    return ws;
+  },
+
+  deleteWorkspace: async (profileId) => {
+    const ws = await api.deleteWorkspace(profileId);
+    const nextSettings = await api.getSettings().catch(() => get().settings);
+    set({
+      workspaceState: ws,
+      activeWorkspace: resolveActiveWorkspace(ws),
+      settings: nextSettings,
+    });
+    return ws;
+  },
+
+  toggleWorkspacePlugin: async (profileId, pluginId, enabled) => {
+    const ws = await api.toggleWorkspacePlugin(profileId, pluginId, enabled);
+    const active = resolveActiveWorkspace(ws);
+    const isActive = active?.id === profileId;
+    set({
+      workspaceState: ws,
+      activeWorkspace: active,
+      ...(isActive && !enabled && pluginId === PLUGIN_DEVOPS
+        ? { user: null, sessionExpiredNotice: null }
+        : {}),
+    });
+    if (isActive && pluginId === PLUGIN_ATTENDANCE) {
+      if (enabled) {
+        void useAttendanceStore.getState().bootstrapAttendance();
+      } else {
+        useAttendanceStore.getState().setAttendanceSnapshot(null);
+      }
+    }
+    if (isActive && pluginId === PLUGIN_DEVOPS && !enabled) {
+      useMonthlyMissStore.getState().resetMonthlyMiss();
+    }
+    return ws;
+  },
+
+  importCompanyPack: async (packJson, activate = true) => {
+    const ws = await api.importCompanyPack(packJson, activate);
+    const active = resolveActiveWorkspace(ws);
+    const nextSettings = activate
+      ? await api.getSettings().catch(() => get().settings)
+      : get().settings;
+    set({
+      workspaceState: ws,
+      activeWorkspace: active,
+      settings: nextSettings,
+      ...(activate ? { user: null, sessionExpiredNotice: null } : {}),
+    });
+    if (activate) {
+      useMonthlyMissStore.getState().resetMonthlyMiss();
+      useWorkQueryCacheStore.getState().syncOwner(null);
+    }
+    return ws;
   },
 
   refreshSettings: async () => {

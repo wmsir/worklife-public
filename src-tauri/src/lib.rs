@@ -13,6 +13,7 @@ mod tasks;
 mod templates;
 mod tencent_docs;
 mod vault;
+mod workspaces;
 mod worktime;
 
 use serde_json::json;
@@ -68,8 +69,10 @@ pub fn run() {
                     };
                     let mouse_interval_label = format_interval(mouse_interval_secs);
 
-                    // 仅在检测到 DevOps 登录验证成功后才执行会话保活；未登录不发起任何保活请求
-                    let is_logged_in = sc.is_authenticated().await;
+                    // 仅在当前工作空间启用了 DevOps 插件且检测到登录验证成功后才执行会话保活
+                    let devops_enabled =
+                        workspaces::is_plugin_enabled(&handle, workspaces::PLUGIN_DEVOPS);
+                    let is_logged_in = devops_enabled && sc.is_authenticated().await;
 
                     if !is_logged_in {
                         was_logged_in = false;
@@ -382,6 +385,15 @@ pub fn run() {
             policy_tools::save_policy_pdf_file,
             policy_tools::open_policy_pdf_file,
             policy_tools::open_policy_pdf_dir,
+            workspaces::get_workspaces,
+            workspaces::switch_workspace,
+            workspaces::upsert_workspace,
+            workspaces::delete_workspace,
+            workspaces::toggle_workspace_plugin,
+            workspaces::export_company_pack,
+            workspaces::import_company_pack,
+            workspaces::list_installed_packs,
+            workspaces::open_plugins_dir,
         ])
         .run(tauri::generate_context!())
         .expect("error while building LifeWork application");

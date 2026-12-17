@@ -1192,6 +1192,9 @@ async fn query_and_save_attendance(
 }
 
 pub async fn tick_attendance_background(app: AppHandle) {
+    if !crate::workspaces::is_plugin_enabled(&app, crate::workspaces::PLUGIN_ATTENDANCE) {
+        return;
+    }
     let Ok(root) = data_root_dir(&app) else {
         return;
     };

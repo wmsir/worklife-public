@@ -936,3 +936,49 @@ export interface DevopsSessionExpiredEvent {
   userName?: string;
   expiredAt: string;
 }
+
+export type WorkspaceMode = "personal" | "generic" | "company";
+
+export interface CustomWorkspaceLink {
+  id: string;
+  label: string;
+  url: string;
+  description?: string;
+  group?: string;
+}
+
+export interface WorkspaceProfile {
+  id: string;
+  name: string;
+  companyName: string;
+  description: string;
+  mode: WorkspaceMode;
+  icon: string;
+  color: string;
+  enabledPlugins: string[];
+  navGroupTitle: string;
+  customLinks: CustomWorkspaceLink[];
+  workStartTime: string;
+  workEndTime: string;
+  rdRatioTarget: number;
+  builtin: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceRegistryState {
+  schemaVersion: number;
+  activeWorkspaceId: string;
+  profiles: WorkspaceProfile[];
+}
+
+export interface InstalledExternalPack {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  packType: string;
+  filePath: string;
+  valid: boolean;
+  error?: string | null;
+}

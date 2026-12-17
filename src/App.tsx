@@ -13,7 +13,13 @@ import {
   onBackupDone,
   onDevopsSessionExpired,
   onLog,
+  onWorkspaceChanged,
 } from "./lib/api";
+import {
+  isPluginEnabled,
+  PLUGIN_ATTENDANCE,
+  PLUGIN_DEVOPS,
+} from "./core/pluginRegistry";
 import { TodayPage } from "./pages/TodayPage";
 import { useAppStore } from "./store/appStore";
 import { useAttendanceStore, useFocusStore, useLogStore } from "./store/runtimeStore";
@@ -100,6 +106,9 @@ const WorkTeamPage = lazy(() =>
 const WorkWeeklyPage = lazy(() =>
   import("./pages/WorkWeeklyPage").then((m) => ({ default: m.WorkWeeklyPage })),
 );
+const WorkspacesPage = lazy(() =>
+  import("./pages/WorkspacesPage").then((m) => ({ default: m.WorkspacesPage })),
+);
 
 function RouteLoadingFallback() {
   return (
@@ -111,16 +120,25 @@ function RouteLoadingFallback() {
 
 export default function App() {
   const navigate = useNavigate();
-  const { bootstrap, initialized, settings, setUser, refreshBackupConfig } =
-    useAppStore(
-      useShallow((s) => ({
-        bootstrap: s.bootstrap,
-        initialized: s.initialized,
-        settings: s.settings,
-        setUser: s.setUser,
-        refreshBackupConfig: s.refreshBackupConfig,
-      })),
-    );
+  const {
+    bootstrap,
+    initialized,
+    settings,
+    activeWorkspace,
+    setUser,
+    setWorkspaceState,
+    refreshBackupConfig,
+  } = useAppStore(
+    useShallow((s) => ({
+      bootstrap: s.bootstrap,
+      initialized: s.initialized,
+      settings: s.settings,
+      activeWorkspace: s.activeWorkspace,
+      setUser: s.setUser,
+      setWorkspaceState: s.setWorkspaceState,
+      refreshBackupConfig: s.refreshBackupConfig,
+    })),
+  );
   const checkedStartupAuth = useRef(false);
 
   useEffect(() => {
@@ -256,8 +274,19 @@ export default function App() {
 
     onAttendanceMissAlert((ev) => {
       if (!active) return;
+      if (!isPluginEnabled(useAppStore.getState().activeWorkspace, PLUGIN_ATTENDANCE)) return;
       useLogStore.getState().pushLog(`⏰ 考勤漏打卡提醒：${ev.message}`);
       toast.warning(ev.message, { duration: 10000 });
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unlisteners.push(fn);
+      })
+      .catch(() => {});
+
+    onWorkspaceChanged((ws) => {
+      if (!active) return;
+      setWorkspaceState(ws);
     })
       .then((fn) => {
         if (!active) fn();
@@ -269,14 +298,16 @@ export default function App() {
       active = false;
       for (const fn of unlisteners) fn();
     };
-  }, [navigate]);
+  }, [navigate, setWorkspaceState]);
 
   useEffect(() => {
     if (!initialized || checkedStartupAuth.current) return;
     checkedStartupAuth.current = true;
     void useFocusStore.getState().hydrateBreakConfigFromDisk();
-    void useAttendanceStore.getState().bootstrapAttendance();
-    if (settings?.cookies?.length) {
+    if (isPluginEnabled(activeWorkspace, PLUGIN_ATTENDANCE)) {
+      void useAttendanceStore.getState().bootstrapAttendance();
+    }
+    if (isPluginEnabled(activeWorkspace, PLUGIN_DEVOPS) && settings?.cookies?.length) {
       api
         .whoami()
         .then((res) => {
@@ -298,7 +329,7 @@ export default function App() {
           }
         });
     }
-  }, [initialized, settings, setUser]);
+  }, [initialized, settings, activeWorkspace, setUser]);
 
   if (!initialized) {
     return (
@@ -343,6 +374,7 @@ export default function App() {
             <Route path="backup" element={<BackupPage />} />
             <Route path="tencent-docs" element={<TencentDocsPage />} />
             <Route path="api-config" element={<ApiConfigPage />} />
+            <Route path="workspaces" element={<WorkspacesPage />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/today" replace />} />
           </Route>

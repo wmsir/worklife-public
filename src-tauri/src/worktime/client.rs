@@ -678,6 +678,16 @@ impl WorktimeEngine {
         self.state.write().await.current_user = None;
     }
 
+    pub async fn clear_session(&self) {
+        let mut st = self.state.write().await;
+        st.cookies.clear();
+        st.current_user = None;
+        st.card_cache.clear();
+        st.card_detail_cache.clear();
+        st.work_days_cache.clear();
+        st.mr_cache.clear();
+    }
+
     /// Invalidates in-memory & persisted DevOps session credentials when token/cookie expiry is
     /// confirmed, stops background keep-alive immediately, and emits a deduplicated
     /// `devops-session-expired` event so the UI logs out and prompts the user to re-login.

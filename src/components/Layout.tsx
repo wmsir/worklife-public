@@ -3,7 +3,6 @@ import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
   Award,
-  BellRing,
   BookOpen,
   Briefcase,
   Calendar,
@@ -12,23 +11,17 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
-  ClipboardCheck,
   ClipboardPaste,
   CloudUpload,
   Command,
   ExternalLink,
-  FileSearch,
-  FileSpreadsheet,
-  FileText,
   FileUp,
   Fingerprint,
   FolderArchive,
-  GitBranch,
-  GitMerge,
   Globe,
   Heart,
   Keyboard,
-  LayoutDashboard,
+  Layers,
   ListTodo,
   Loader2,
   LogIn,
@@ -45,13 +38,20 @@ import {
   UserCircle2,
   Wallet,
   WifiOff,
-  Workflow,
   Wrench,
   X,
-  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
+import {
+  getVisibleWorkNavItems,
+  isPersonalOnlyMode,
+  isPluginEnabled,
+  PLUGIN_ATTENDANCE,
+  PLUGIN_DEVOPS,
+  PLUGIN_TENCENT_DOCS,
+  PLUGIN_WORK_LEDGER,
+} from "../core/pluginRegistry";
 import { api, onLoginSucceeded, onLoginWindowClosed } from "../lib/api";
 import { todayYmd } from "../lib/date";
 import {
@@ -75,22 +75,6 @@ import { ScratchpadDrawer } from "./ScratchpadDrawer";
 import { ShortcutsModal } from "./ShortcutsModal";
 import { useMonthlyMissStore, useWorkQueryCacheStore } from "../store/runtimeStore";
 
-const WORK_SUB_NAV = [
-  { label: "概览", path: "/work/overview", icon: LayoutDashboard },
-  { label: "考勤打卡", path: "/work/attendance", icon: Fingerprint },
-  { label: "填报与检查", path: "/work/report", icon: FileSpreadsheet },
-  { label: "任务流转与检查单", path: "/work/flow", icon: Workflow },
-  { label: "缺报提醒", path: "/work/miss", icon: BellRing },
-  { label: "团队统计", path: "/work/team", icon: ClipboardCheck },
-  { label: "创建分支", path: "/work/branch", icon: GitBranch },
-  { label: "提交 MR", path: "/work/mr", icon: GitMerge },
-  { label: "任务台账(离线)", path: "/work/ledger", icon: FolderArchive },
-  { label: "工作周报", path: "/work/weekly", icon: FileText },
-  { label: "保函/保单预览", path: "/work/policy-preview", icon: FileSearch },
-  { label: "一键出单流水线", path: "/work/policy-pipeline", icon: Zap },
-  { label: "工作待办与文件夹", path: "/project/work", icon: CheckSquare },
-];
-
 const LIFE_SUB_NAV = [
   { label: "生活概览与习惯", path: "/life/overview", icon: Heart },
   { label: "每日简记与复盘", path: "/life/journal", icon: BookOpen },
@@ -107,6 +91,9 @@ export function Layout() {
     tasks,
     notes,
     user,
+    workspaceState,
+    activeWorkspace,
+    switchWorkspace,
     sessionExpiredNotice,
     devopsLoginRequestSeq,
     setUser,
@@ -125,6 +112,9 @@ export function Layout() {
       tasks: s.tasks,
       notes: s.notes,
       user: s.user,
+      workspaceState: s.workspaceState,
+      activeWorkspace: s.activeWorkspace,
+      switchWorkspace: s.switchWorkspace,
       sessionExpiredNotice: s.sessionExpiredNotice,
       devopsLoginRequestSeq: s.devopsLoginRequestSeq,
       setUser: s.setUser,
@@ -138,6 +128,17 @@ export function Layout() {
       incrementNoteCopy: s.incrementNoteCopy,
     })),
   );
+
+  const personalMode = isPersonalOnlyMode(activeWorkspace);
+  const devopsEnabled = isPluginEnabled(activeWorkspace, PLUGIN_DEVOPS);
+  const attendanceEnabled = isPluginEnabled(activeWorkspace, PLUGIN_ATTENDANCE);
+  const ledgerEnabled = isPluginEnabled(activeWorkspace, PLUGIN_WORK_LEDGER);
+  const tencentDocsEnabled = isPluginEnabled(activeWorkspace, PLUGIN_TENCENT_DOCS);
+  const visibleWorkNav = useMemo(
+    () => getVisibleWorkNavItems(activeWorkspace),
+    [activeWorkspace],
+  );
+  const [wsMenuOpen, setWsMenuOpen] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createParentId, setCreateParentId] = useState<string | null>(null);
@@ -470,6 +471,7 @@ export function Layout() {
     if (p === "/backup") return ["系统", "网盘备份"];
     if (p === "/tencent-docs") return ["系统", "腾讯文档自动填报"];
     if (p === "/api-config") return ["系统", "接口配置与参数规则"];
+    if (p === "/workspaces") return ["系统", "工作空间与插件中心"];
     if (p === "/settings") return ["系统", "设置"];
     if (p === "/life/overview") return ["生活", "生活概览与习惯"];
     if (p === "/life/journal") return ["生活", "每日简记与复盘"];
@@ -596,27 +598,33 @@ export function Layout() {
             title="常用百宝箱"
             icon={Wrench}
           />
-          <NavIconLink
-            to="/work/ledger"
-            active={
-              location.pathname.startsWith("/work/ledger") ||
-              location.pathname.startsWith("/work/task/")
-            }
-            title="任务台账"
-            icon={FolderArchive}
-          />
-          <NavIconLink
-            to="/work/overview"
-            active={location.pathname === "/work/overview"}
-            title="工作概览"
-            icon={Briefcase}
-          />
-          <NavIconLink
-            to="/work/attendance"
-            active={location.pathname === "/work/attendance"}
-            title="考勤打卡与忘打卡提醒"
-            icon={Fingerprint}
-          />
+          {ledgerEnabled && (
+            <NavIconLink
+              to="/work/ledger"
+              active={
+                location.pathname.startsWith("/work/ledger") ||
+                location.pathname.startsWith("/work/task/")
+              }
+              title="任务台账"
+              icon={FolderArchive}
+            />
+          )}
+          {devopsEnabled && (
+            <NavIconLink
+              to="/work/overview"
+              active={location.pathname === "/work/overview"}
+              title="工作概览"
+              icon={Briefcase}
+            />
+          )}
+          {attendanceEnabled && (
+            <NavIconLink
+              to="/work/attendance"
+              active={location.pathname === "/work/attendance"}
+              title="考勤打卡与忘打卡提醒"
+              icon={Fingerprint}
+            />
+          )}
           <NavIconLink
             to="/life/overview"
             active={location.pathname.startsWith("/life/")}
@@ -629,21 +637,31 @@ export function Layout() {
             title="网盘备份"
             icon={CloudUpload}
           />
-          <NavIconLink
-            to="/tencent-docs"
-            active={location.pathname === "/tencent-docs"}
-            title="腾讯文档"
-            icon={FileUp}
-          />
+          {tencentDocsEnabled && (
+            <NavIconLink
+              to="/tencent-docs"
+              active={location.pathname === "/tencent-docs"}
+              title="腾讯文档"
+              icon={FileUp}
+            />
+          )}
         </div>
 
         <div className="flex flex-col items-center gap-3">
           <NavIconLink
-            to="/api-config"
-            active={location.pathname === "/api-config"}
-            title="接口与规则"
-            icon={SlidersHorizontal}
+            to="/workspaces"
+            active={location.pathname === "/workspaces"}
+            title="工作空间与插件中心"
+            icon={Layers}
           />
+          {devopsEnabled && (
+            <NavIconLink
+              to="/api-config"
+              active={location.pathname === "/api-config"}
+              title="接口与规则"
+              icon={SlidersHorizontal}
+            />
+          )}
           <NavIconLink
             to="/settings"
             active={location.pathname === "/settings"}
@@ -669,8 +687,99 @@ export function Layout() {
       {/* 2. 项目侧栏 (响应式可折叠) */}
       {sidebarOpen && (
         <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200/90 bg-[#fafbfc] xl:w-60">
-        <div className="flex items-center justify-between px-4 pt-4 pb-2">
-          <span className="text-xs font-semibold tracking-wide text-slate-500">工作与生活导航</span>
+        {/* 当前工作空间快捷切换器 */}
+        {activeWorkspace && (
+          <div className="relative px-3 pt-3">
+            <button
+              type="button"
+              onClick={() => setWsMenuOpen((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white px-2.5 py-2 text-left text-xs shadow-2xs transition hover:border-blue-300"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: activeWorkspace.color || "#2563eb" }}
+                />
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-slate-800">
+                    {activeWorkspace.name}
+                  </div>
+                  <div className="truncate text-[10px] text-slate-400">
+                    {personalMode
+                      ? "纯个人生活 · 零工作插件"
+                      : `${activeWorkspace.companyName || "工作空间"} · ${activeWorkspace.enabledPlugins.length}插件`}
+                  </div>
+                </div>
+              </div>
+              <ChevronDown
+                className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${
+                  wsMenuOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+
+            {wsMenuOpen && (
+              <div className="absolute right-3 left-3 z-40 mt-1.5 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                <div className="px-2 py-1 text-[10px] font-semibold text-slate-400">
+                  切换工作空间档案
+                </div>
+                {(workspaceState?.profiles ?? []).map((prof) => {
+                  const isCur = prof.id === activeWorkspace.id;
+                  return (
+                    <button
+                      key={prof.id}
+                      type="button"
+                      onClick={async () => {
+                        setWsMenuOpen(false);
+                        if (isCur) return;
+                        try {
+                          await switchWorkspace(prof.id);
+                          toast.success(`已切换至「${prof.name}」`);
+                          if (prof.mode === "personal" && location.pathname.startsWith("/work/")) {
+                            navigate("/today");
+                          }
+                        } catch (e) {
+                          toast.error(String(e));
+                        }
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${
+                        isCur
+                          ? "bg-blue-50 font-semibold text-blue-700"
+                          : "text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: prof.color || "#2563eb" }}
+                        />
+                        <span className="truncate">{prof.name}</span>
+                      </span>
+                      {isCur && <span className="text-[10px] text-blue-600">当前</span>}
+                    </button>
+                  );
+                })}
+                <div className="my-1 border-t border-slate-100" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWsMenuOpen(false);
+                    navigate("/workspaces");
+                  }}
+                  className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-blue-600 hover:bg-blue-50"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>管理工作空间与插件…</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between px-4 pt-3 pb-1.5">
+          <span className="text-xs font-semibold tracking-wide text-slate-500">
+            {personalMode ? "个人与生活导航" : "工作与生活导航"}
+          </span>
           <button
             type="button"
             onClick={() => {
@@ -728,18 +837,28 @@ export function Layout() {
             icon={CloudUpload}
             label="网盘备份"
           />
+          {tencentDocsEnabled && (
+            <SidebarLink
+              to="/tencent-docs"
+              active={location.pathname === "/tencent-docs"}
+              icon={FileUp}
+              label="腾讯文档"
+            />
+          )}
           <SidebarLink
-            to="/tencent-docs"
-            active={location.pathname === "/tencent-docs"}
-            icon={FileUp}
-            label="腾讯文档"
+            to="/workspaces"
+            active={location.pathname === "/workspaces"}
+            icon={Layers}
+            label="工作空间与插件"
           />
-          <SidebarLink
-            to="/api-config"
-            active={location.pathname === "/api-config"}
-            icon={SlidersHorizontal}
-            label="接口与规则"
-          />
+          {devopsEnabled && (
+            <SidebarLink
+              to="/api-config"
+              active={location.pathname === "/api-config"}
+              icon={SlidersHorizontal}
+              label="接口与规则"
+            />
+          )}
         </nav>
 
         <div className="mt-2 px-4 text-[11px] font-semibold text-slate-400">
@@ -749,10 +868,17 @@ export function Layout() {
         <div className="flex-1 space-y-1 overflow-y-auto px-2.5 py-2">
           {(() => {
             const renderProjectTree = (parentId: string | null, depth: number): React.ReactNode => {
-              const items = getDirectChildProjects(projects, parentId);
+              const items = getDirectChildProjects(projects, parentId).filter((proj) => {
+                if (personalMode && proj.id === "work") return false;
+                return true;
+              });
               return items.map((proj) => {
                 const isWorkBuiltin = proj.id === "work";
                 const isLifeBuiltin = proj.id === "life";
+                const displayProjName =
+                  isWorkBuiltin && activeWorkspace?.navGroupTitle?.trim()
+                    ? activeWorkspace.navGroupTitle.trim()
+                    : proj.name;
                 const childProjects = getDirectChildProjects(projects, proj.id);
                 const hasChildren =
                   isWorkBuiltin || isLifeBuiltin || childProjects.length > 0;
@@ -807,7 +933,7 @@ export function Layout() {
                             className="h-2.5 w-2.5 shrink-0 rounded-full"
                             style={{ backgroundColor: proj.color }}
                           />
-                          <span className="truncate">{proj.name}</span>
+                          <span className="truncate">{displayProjName}</span>
                         </button>
                       </div>
 
@@ -841,7 +967,7 @@ export function Layout() {
                       <div className="mt-0.5 ml-3 space-y-0.5 border-l border-slate-200/80 pl-2">
                         {isWorkBuiltin ? (
                           <>
-                            {WORK_SUB_NAV.map((item) => {
+                            {visibleWorkNav.map((item) => {
                               const active =
                                 location.pathname === item.path ||
                                 (item.path === "/work/ledger" &&
@@ -856,6 +982,21 @@ export function Layout() {
                                 />
                               );
                             })}
+                            {(activeWorkspace?.customLinks ?? []).map((lnk) => (
+                              <button
+                                key={lnk.id}
+                                type="button"
+                                onClick={() => void api.openExternalUrl(lnk.url)}
+                                title={lnk.description || lnk.url}
+                                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <Globe className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                                  <span className="truncate">{lnk.label}</span>
+                                </span>
+                                <ExternalLink className="h-3 w-3 shrink-0 text-slate-400" />
+                              </button>
+                            ))}
                             {childProjects.length > 0 && renderProjectTree(proj.id, depth + 1)}
                           </>
                         ) : isLifeBuiltin ? (
@@ -892,9 +1033,33 @@ export function Layout() {
           })()}
         </div>
 
-        {/* 侧栏底部登录状态卡片 */}
+        {/* 侧栏底部状态卡片：仅在启用 DevOps 插件时展示 DevOps 登录卡 */}
         <div className="border-t border-slate-200/80 p-3">
-          {user ? (
+          {!devopsEnabled ? (
+            <button
+              type="button"
+              onClick={() => navigate("/workspaces")}
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-left text-xs transition hover:border-blue-300 hover:bg-blue-50/40"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: activeWorkspace?.color || "#ec4899" }}
+                  />
+                  <span className="truncate">
+                    {personalMode ? "纯个人生活模式" : activeWorkspace?.name || "本地离线模式"}
+                  </span>
+                </div>
+                <div className="mt-0.5 truncate text-[10px] text-slate-500">
+                  {personalMode
+                    ? "已隐藏企业模块 · 离线纯净运行"
+                    : "企业插件未启用 · 点击按需插拔"}
+                </div>
+              </div>
+              <Layers className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            </button>
+          ) : user ? (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
@@ -1175,9 +1340,9 @@ export function Layout() {
 
             <AlmanacPopover today={today} todayCnInfo={todayCnInfo} />
 
-            <AttendanceBadge />
+            {attendanceEnabled && <AttendanceBadge />}
 
-            <MonthlyMissBadge />
+            {devopsEnabled && <MonthlyMissBadge />}
           </div>
 
           <div className="flex shrink-0 items-center gap-2">

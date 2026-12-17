@@ -23,6 +23,7 @@ import type {
   FinanceData,
   FinanceTransaction,
   Habit,
+  InstalledExternalPack,
   JournalEntry,
   JournalSummary,
   LoginWindowResult,
@@ -57,6 +58,8 @@ import type {
   WeeklyExportConfig,
   WeeklyReportSummary,
   WhoamiResult,
+  WorkspaceProfile,
+  WorkspaceRegistryState,
 } from "./types";
 
 export interface WtCallbackEvent {
@@ -606,6 +609,27 @@ export const api = {
   getBreakLockConfig: () => invoke<BreakLockConfig | null>("get_break_lock_config"),
   saveBreakLockConfig: (config: BreakLockConfig) =>
     invoke<BreakLockConfig>("save_break_lock_config", { config }),
+
+  // Modular Workspaces & Plugin Packs (L1/L2/L3)
+  getWorkspaces: () => invoke<WorkspaceRegistryState>("get_workspaces"),
+  switchWorkspace: (profileId: string) =>
+    invoke<WorkspaceRegistryState>("switch_workspace", { profileId }),
+  upsertWorkspace: (profile: WorkspaceProfile) =>
+    invoke<WorkspaceRegistryState>("upsert_workspace", { profile }),
+  deleteWorkspace: (profileId: string) =>
+    invoke<WorkspaceRegistryState>("delete_workspace", { profileId }),
+  toggleWorkspacePlugin: (profileId: string, pluginId: string, enabled: boolean) =>
+    invoke<WorkspaceRegistryState>("toggle_workspace_plugin", {
+      profileId,
+      pluginId,
+      enabled,
+    }),
+  exportCompanyPack: (profileId: string, includeSecrets = false) =>
+    invoke<string>("export_company_pack", { profileId, includeSecrets }),
+  importCompanyPack: (packJson: string, activate = true) =>
+    invoke<WorkspaceRegistryState>("import_company_pack", { packJson, activate }),
+  listInstalledPacks: () => invoke<InstalledExternalPack[]>("list_installed_packs"),
+  openPluginsDir: () => invoke<void>("open_plugins_dir"),
 };
 
 export async function wtCall<T = unknown>(
@@ -703,6 +727,14 @@ export function onAttendanceLoginSucceeded(
   cb: (cfg: AttendanceConfig) => void,
 ): Promise<UnlistenFn> {
   return listen<AttendanceConfig>("attendance-login-succeeded", (ev) => {
+    if (ev.payload) cb(ev.payload);
+  });
+}
+
+export function onWorkspaceChanged(
+  cb: (state: WorkspaceRegistryState) => void,
+): Promise<UnlistenFn> {
+  return listen<WorkspaceRegistryState>("workspace-changed", (ev) => {
     if (ev.payload) cb(ev.payload);
   });
 }

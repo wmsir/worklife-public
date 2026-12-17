@@ -17,6 +17,7 @@ import {
   Folder,
   FolderArchive,
   Heart,
+  Layers,
   NotebookPen,
   Play,
   Plus,
@@ -31,6 +32,13 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
+import {
+  getPluginForPath,
+  isPluginEnabled,
+  PLUGIN_ATTENDANCE,
+  PLUGIN_TENCENT_DOCS,
+  PLUGIN_WORK_WEEKLY,
+} from "../core/pluginRegistry";
 import { useAppStore } from "../store/appStore";
 import { useAttendanceStore, useFocusStore } from "../store/runtimeStore";
 
@@ -59,12 +67,13 @@ export function CommandPaletteModal({
   onOpenScratchpad,
 }: Props) {
   const navigate = useNavigate();
-  const { tasks, todos, notes, projects, incrementNoteCopy } = useAppStore(
+  const { tasks, todos, notes, projects, activeWorkspace, incrementNoteCopy } = useAppStore(
     useShallow((s) => ({
       tasks: s.tasks,
       todos: s.todos,
       notes: s.notes,
       projects: s.projects,
+      activeWorkspace: s.activeWorkspace,
       incrementNoteCopy: s.incrementNoteCopy,
     })),
   );
@@ -144,6 +153,18 @@ export function CommandPaletteModal({
         },
       },
       {
+        id: "act-workspaces",
+        group: "快捷操作",
+        title: "切换工作空间 / 插拔式插件中心",
+        subtitle: "纯个人生活模式、通用职场、公司配置包 (.lwpack.json) 导出与导入",
+        keywords: "workspace plugin pack company mode 工作空间 插件 公司 纯生活 模式",
+        icon: Layers,
+        action: () => {
+          onClose();
+          navigate("/workspaces");
+        },
+      },
+      {
         id: "act-journal",
         group: "快捷操作",
         title: "撰写今日生活日记与复盘",
@@ -155,18 +176,22 @@ export function CommandPaletteModal({
           navigate("/life/journal");
         },
       },
-      {
-        id: "act-weekly",
-        group: "快捷操作",
-        title: "一键生成本周工作周报",
-        subtitle: "自动聚合离线任务台账、需求修改方案与完成待办",
-        keywords: "weekly report zhoubao 周报 月报 站会",
-        icon: FileText,
-        action: () => {
-          onClose();
-          navigate("/work/weekly");
-        },
-      },
+      ...(isPluginEnabled(activeWorkspace, PLUGIN_WORK_WEEKLY)
+        ? [
+            {
+              id: "act-weekly",
+              group: "快捷操作",
+              title: "一键生成本周工作周报",
+              subtitle: "自动聚合离线任务台账、需求修改方案与完成待办",
+              keywords: "weekly report zhoubao 周报 月报 站会",
+              icon: FileText,
+              action: () => {
+                onClose();
+                navigate("/work/weekly");
+              },
+            },
+          ]
+        : []),
       {
         id: "act-finance",
         group: "快捷操作",
@@ -191,21 +216,25 @@ export function CommandPaletteModal({
           navigate("/notes");
         },
       },
-      {
-        id: "act-attendance",
-        group: "快捷操作",
-        title: "刷新考勤打卡与漏打卡检查",
-        subtitle: "查看年度考勤日历、保活 X-token 与发送忘打卡提醒",
-        keywords: "attendance kaoqin daka 考勤 打卡 补卡 忘打卡",
-        icon: RefreshCw,
-        action: () => {
-          onClose();
-          navigate("/work/attendance");
-          void refreshAttendance(undefined, undefined, false).catch((err) => {
-            toast.error(String(err));
-          });
-        },
-      },
+      ...(isPluginEnabled(activeWorkspace, PLUGIN_ATTENDANCE)
+        ? [
+            {
+              id: "act-attendance",
+              group: "快捷操作",
+              title: "刷新考勤打卡与漏打卡检查",
+              subtitle: "查看年度考勤日历、保活 X-token 与发送忘打卡提醒",
+              keywords: "attendance kaoqin daka 考勤 打卡 补卡 忘打卡",
+              icon: RefreshCw,
+              action: () => {
+                onClose();
+                navigate("/work/attendance");
+                void refreshAttendance(undefined, undefined, false).catch((err) => {
+                  toast.error(String(err));
+                });
+              },
+            },
+          ]
+        : []),
       {
         id: "act-backup",
         group: "快捷操作",
@@ -218,40 +247,50 @@ export function CommandPaletteModal({
           navigate("/backup");
         },
       },
-      {
-        id: "act-tencent-docs",
-        group: "快捷操作",
-        title: "腾讯文档自动填报与发布 (MCP / 智能表格)",
-        subtitle: "周报/需求文档一键转腾讯在线文档，任务台账写入智能表格",
-        keywords: "tencent docs qq mcp smartsheet webhook 腾讯文档 智能表格 分享",
-        icon: FileUp,
-        action: () => {
-          onClose();
-          navigate("/tencent-docs");
-        },
-      },
+      ...(isPluginEnabled(activeWorkspace, PLUGIN_TENCENT_DOCS)
+        ? [
+            {
+              id: "act-tencent-docs",
+              group: "快捷操作",
+              title: "腾讯文档自动填报与发布 (MCP / 智能表格)",
+              subtitle: "周报/需求文档一键转腾讯在线文档，任务台账写入智能表格",
+              keywords: "tencent docs qq mcp smartsheet webhook 腾讯文档 智能表格 分享",
+              icon: FileUp,
+              action: () => {
+                onClose();
+                navigate("/tencent-docs");
+              },
+            },
+          ]
+        : []),
     ];
 
-    const pages: PaletteItem[] = [
-      { id: "pg-today", group: "页面跳转", title: "今日工作台", keywords: "today jinri 今日", icon: CalendarCheck2, action: () => { onClose(); navigate("/today"); } },
-      { id: "pg-calendar", group: "页面跳转", title: "全景月历视图", keywords: "calendar yueli 日历 月历 节假日", icon: Calendar, action: () => { onClose(); navigate("/calendar"); } },
-      { id: "pg-todos", group: "页面跳转", title: "全部待办 / 收集箱 / 看板", keywords: "todos kanban inbox 待办 看板", icon: CheckSquare, action: () => { onClose(); navigate("/todos"); } },
-      { id: "pg-templates", group: "页面跳转", title: "排期模板管理", keywords: "templates paiqi 排期 模板", icon: CalendarClock, action: () => { onClose(); navigate("/templates"); } },
-      { id: "pg-work-ov", group: "页面跳转", title: "工作区概览", keywords: "work overview 工作", icon: Briefcase, action: () => { onClose(); navigate("/work/overview"); } },
-      { id: "pg-work-att", group: "页面跳转", title: "考勤打卡与忘打卡提醒", keywords: "work attendance kaoqin daka 考勤 打卡 补卡", icon: Fingerprint, action: () => { onClose(); navigate("/work/attendance"); } },
-      { id: "pg-work-rep", group: "页面跳转", title: "工时填报与检查", keywords: "work report gongshi 工时 填报 检查", icon: Briefcase, action: () => { onClose(); navigate("/work/report"); } },
-      { id: "pg-work-flow", group: "页面跳转", title: "任务流转与检查单", keywords: "work flow checklist 流转 检查单", icon: Briefcase, action: () => { onClose(); navigate("/work/flow"); } },
-      { id: "pg-work-mr", group: "页面跳转", title: "批量提交 MR / 审批合并", keywords: "work mr merge 合并", icon: Briefcase, action: () => { onClose(); navigate("/work/mr"); } },
-      { id: "pg-work-br", group: "页面跳转", title: "批量创建代码分支", keywords: "work branch 分支", icon: Briefcase, action: () => { onClose(); navigate("/work/branch"); } },
-      { id: "pg-work-miss", group: "页面跳转", title: "个人与团队缺报提醒", keywords: "work miss 缺报", icon: Briefcase, action: () => { onClose(); navigate("/work/miss"); } },
-      { id: "pg-work-team", group: "页面跳转", title: "团队工作量统计", keywords: "work team 团队", icon: Briefcase, action: () => { onClose(); navigate("/work/team"); } },
-      { id: "pg-ledger", group: "页面跳转", title: "离线任务台账", keywords: "work ledger taizhang 台账", icon: FolderArchive, action: () => { onClose(); navigate("/work/ledger"); } },
-      { id: "pg-policy-preview", group: "页面跳转", title: "保函/保单预览（接口调试 & PDF 预览）", keywords: "policy guarantee pdf preview 保函 保单 预览", icon: FileSearch, action: () => { onClose(); navigate("/work/policy-preview"); } },
-      { id: "pg-policy-pipeline", group: "页面跳转", title: "一键出单流水线（清缓存 + 预览保单）", keywords: "policy pipeline chudan cache 出单 流水线 缓存", icon: Zap, action: () => { onClose(); navigate("/work/policy-pipeline"); } },
-      { id: "pg-life-ov", group: "页面跳转", title: "生活概览与习惯打卡", keywords: "life habits countdowns 生活 习惯 倒数日", icon: Heart, action: () => { onClose(); navigate("/life/overview"); } },
-      { id: "pg-api-cfg", group: "页面跳转", title: "接口配置与参数规则（修改 IP / 路径 / 参数即时生效）", keywords: "api ip port url config rules 接口 配置 规则 端口 参数", icon: SlidersHorizontal, action: () => { onClose(); navigate("/api-config"); } },
-      { id: "pg-settings", group: "页面跳转", title: "系统设置与本地目录", keywords: "settings shezhi 设置 企微 配置", icon: Settings, action: () => { onClose(); navigate("/settings"); } },
+    const allPages: (PaletteItem & { path?: string })[] = [
+      { id: "pg-today", path: "/today", group: "页面跳转", title: "今日工作台", keywords: "today jinri 今日", icon: CalendarCheck2, action: () => { onClose(); navigate("/today"); } },
+      { id: "pg-calendar", path: "/calendar", group: "页面跳转", title: "全景月历视图", keywords: "calendar yueli 日历 月历 节假日", icon: Calendar, action: () => { onClose(); navigate("/calendar"); } },
+      { id: "pg-todos", path: "/todos", group: "页面跳转", title: "全部待办 / 收集箱 / 看板", keywords: "todos kanban inbox 待办 看板", icon: CheckSquare, action: () => { onClose(); navigate("/todos"); } },
+      { id: "pg-templates", path: "/templates", group: "页面跳转", title: "排期模板管理", keywords: "templates paiqi 排期 模板", icon: CalendarClock, action: () => { onClose(); navigate("/templates"); } },
+      { id: "pg-workspaces", path: "/workspaces", group: "页面跳转", title: "工作空间与插件中心", keywords: "workspace plugin company 工作空间 插件 档案", icon: Layers, action: () => { onClose(); navigate("/workspaces"); } },
+      { id: "pg-work-ov", path: "/work/overview", group: "页面跳转", title: "工作区概览", keywords: "work overview 工作", icon: Briefcase, action: () => { onClose(); navigate("/work/overview"); } },
+      { id: "pg-work-att", path: "/work/attendance", group: "页面跳转", title: "考勤打卡与忘打卡提醒", keywords: "work attendance kaoqin daka 考勤 打卡 补卡", icon: Fingerprint, action: () => { onClose(); navigate("/work/attendance"); } },
+      { id: "pg-work-rep", path: "/work/report", group: "页面跳转", title: "工时填报与检查", keywords: "work report gongshi 工时 填报 检查", icon: Briefcase, action: () => { onClose(); navigate("/work/report"); } },
+      { id: "pg-work-flow", path: "/work/flow", group: "页面跳转", title: "任务流转与检查单", keywords: "work flow checklist 流转 检查单", icon: Briefcase, action: () => { onClose(); navigate("/work/flow"); } },
+      { id: "pg-work-mr", path: "/work/mr", group: "页面跳转", title: "批量提交 MR / 审批合并", keywords: "work mr merge 合并", icon: Briefcase, action: () => { onClose(); navigate("/work/mr"); } },
+      { id: "pg-work-br", path: "/work/branch", group: "页面跳转", title: "批量创建代码分支", keywords: "work branch 分支", icon: Briefcase, action: () => { onClose(); navigate("/work/branch"); } },
+      { id: "pg-work-miss", path: "/work/miss", group: "页面跳转", title: "个人与团队缺报提醒", keywords: "work miss 缺报", icon: Briefcase, action: () => { onClose(); navigate("/work/miss"); } },
+      { id: "pg-work-team", path: "/work/team", group: "页面跳转", title: "团队工作量统计", keywords: "work team 团队", icon: Briefcase, action: () => { onClose(); navigate("/work/team"); } },
+      { id: "pg-ledger", path: "/work/ledger", group: "页面跳转", title: "离线任务台账", keywords: "work ledger taizhang 台账", icon: FolderArchive, action: () => { onClose(); navigate("/work/ledger"); } },
+      { id: "pg-policy-preview", path: "/work/policy-preview", group: "页面跳转", title: "保函/保单预览（接口调试 & PDF 预览）", keywords: "policy guarantee pdf preview 保函 保单 预览", icon: FileSearch, action: () => { onClose(); navigate("/work/policy-preview"); } },
+      { id: "pg-policy-pipeline", path: "/work/policy-pipeline", group: "页面跳转", title: "一键出单流水线（清缓存 + 预览保单）", keywords: "policy pipeline chudan cache 出单 流水线 缓存", icon: Zap, action: () => { onClose(); navigate("/work/policy-pipeline"); } },
+      { id: "pg-life-ov", path: "/life/overview", group: "页面跳转", title: "生活概览与习惯打卡", keywords: "life habits countdowns 生活 习惯 倒数日", icon: Heart, action: () => { onClose(); navigate("/life/overview"); } },
+      { id: "pg-api-cfg", path: "/api-config", group: "页面跳转", title: "接口配置与参数规则（修改 IP / 路径 / 参数即时生效）", keywords: "api ip port url config rules 接口 配置 规则 端口 参数", icon: SlidersHorizontal, action: () => { onClose(); navigate("/api-config"); } },
+      { id: "pg-settings", path: "/settings", group: "页面跳转", title: "系统设置与本地目录", keywords: "settings shezhi 设置 企微 配置", icon: Settings, action: () => { onClose(); navigate("/settings"); } },
     ];
+    const pages: PaletteItem[] = allPages.filter((p) => {
+      if (!p.path) return true;
+      const owner = getPluginForPath(p.path);
+      return !owner || isPluginEnabled(activeWorkspace, owner.id);
+    });
 
     const matchedNotes: PaletteItem[] = notes
       .filter((n) =>
@@ -381,6 +420,7 @@ export function CommandPaletteModal({
     tasks,
     todos,
     notes,
+    activeWorkspace,
     onClose,
     onOpenQuickCapture,
     onOpenScratchpad,
