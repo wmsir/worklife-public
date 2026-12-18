@@ -5,12 +5,24 @@ use std::sync::{OnceLock, RwLock};
 use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
+use crate::attendance::{
+    attendance_path, load_attendance_config_from_root, reset_attendance_runtime_session,
+    save_attendance_config_to_root, AttendanceConfig,
+};
+use crate::policy_tools::{
+    load_policy_tools_config_from_root, policy_tools_config_path,
+    save_policy_tools_config_in_root, PolicyToolsConfig,
+};
 use crate::settings::{
     data_root_dir, default_worktime_config, load_settings_sync, save_settings_sync, CookieRec,
     Settings,
 };
 use crate::sidecar::{emit_app_log, Sidecar};
 use crate::store::{atomic_write_json, meta_dir, now_iso};
+use crate::tencent_docs::{
+    load_config_from_root as load_tencent_docs_from_root,
+    save_config_to_root as save_tencent_docs_to_root, tencent_docs_path, TencentDocsConfig,
+};
 use crate::worktime::api_config::{
     api_config_path, load_api_config_sync, save_api_config_file_only, ApiConfig,
 };
@@ -117,6 +129,12 @@ pub struct WorkspaceSnapshot {
     pub cookies: Vec<CookieRec>,
     #[serde(default)]
     pub api_config: Option<ApiConfig>,
+    #[serde(default)]
+    pub attendance_config: Option<AttendanceConfig>,
+    #[serde(default)]
+    pub policy_tools_config: Option<PolicyToolsConfig>,
+    #[serde(default)]
+    pub tencent_docs_config: Option<TencentDocsConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -416,15 +434,84 @@ pub fn snapshot_profile_to_root(
     settings: &Settings,
     api_cfg: Option<&ApiConfig>,
 ) -> Result<(), String> {
+    snapshot_profile_with_side_configs(root, profile_id, settings, api_cfg, false)
+}
+
+fn snapshot_profile_with_side_configs(
+    root: &Path,
+    profile_id: &str,
+    settings: &Settings,
+    api_cfg: Option<&ApiConfig>,
+    capture_side_configs: bool,
+) -> Result<(), String> {
+    let (attendance_config, policy_tools_config, tencent_docs_config) = if capture_side_configs {
+        let att = if attendance_path(root).exists() {
+            load_attendance_config_from_root(root).ok()
+        } else {
+            None
+        };
+        let pol = if policy_tools_config_path(root).exists() {
+            load_policy_tools_config_from_root(root).ok()
+        } else {
+            None
+        };
+        let td = if tencent_docs_path(root).exists() {
+            load_tencent_docs_from_root(root).ok()
+        } else {
+            None
+        };
+        (att, pol, td)
+    } else {
+        (None, None, None)
+    };
+
     let snap = WorkspaceSnapshot {
         profile_id: profile_id.to_string(),
         saved_at: now_iso(),
         worktime: settings.worktime.clone(),
         cookies: settings.cookies.clone(),
         api_config: api_cfg.cloned(),
+        attendance_config,
+        policy_tools_config,
+        tencent_docs_config,
     };
     let path = workspace_snapshot_path(root, profile_id);
     atomic_write_json(&path, &snap)
+}
+
+fn apply_side_configs_for_target(
+    root: &Path,
+    target_id: &str,
+    snap: Option<&WorkspaceSnapshot>,
+) {
+    let is_legacy_enterprise = target_id == WORKSPACE_ENTERPRISE_ID;
+    match snap.and_then(|s| s.attendance_config.as_ref()) {
+        Some(att) => {
+            let _ = save_attendance_config_to_root(root, att);
+        }
+        None if !is_legacy_enterprise && attendance_path(root).exists() => {
+            let _ = save_attendance_config_to_root(root, &AttendanceConfig::default());
+        }
+        None => {}
+    }
+    match snap.and_then(|s| s.policy_tools_config.as_ref()) {
+        Some(pol) => {
+            let _ = save_policy_tools_config_in_root(root, pol.clone());
+        }
+        None if !is_legacy_enterprise && policy_tools_config_path(root).exists() => {
+            let _ = save_policy_tools_config_in_root(root, PolicyToolsConfig::default());
+        }
+        None => {}
+    }
+    match snap.and_then(|s| s.tencent_docs_config.as_ref()) {
+        Some(td) => {
+            let _ = save_tencent_docs_to_root(root, td.clone());
+        }
+        None if !is_legacy_enterprise && tencent_docs_path(root).exists() => {
+            let _ = save_tencent_docs_to_root(root, TencentDocsConfig::default());
+        }
+        None => {}
+    }
 }
 
 pub fn load_profile_snapshot_from_root(root: &Path, profile_id: &str) -> Option<WorkspaceSnapshot> {
@@ -524,7 +611,13 @@ pub fn switch_workspace_in_root(
         // 1. Save outgoing profile snapshot (only for non-personal profiles so we never clobber company creds)
         if let Some(prev_prof) = registry.profiles.iter().find(|p| p.id == prev_id) {
             if prev_prof.mode != "personal" {
-                let _ = snapshot_profile_to_root(root, &prev_id, settings, current_api_cfg);
+                let _ = snapshot_profile_with_side_configs(
+                    root,
+                    &prev_id,
+                    settings,
+                    current_api_cfg,
+                    true,
+                );
             }
         }
 
@@ -532,14 +625,19 @@ pub fn switch_workspace_in_root(
         let mut next_api_cfg: Option<ApiConfig> = None;
         if target.mode != "personal" {
             if let Some(snap) = load_profile_snapshot_from_root(root, &target.id) {
-                settings.worktime = snap.worktime;
-                settings.cookies = snap.cookies;
-                next_api_cfg = snap.api_config;
+                settings.worktime = snap.worktime.clone();
+                settings.cookies = snap.cookies.clone();
+                next_api_cfg = snap.api_config.clone();
+                apply_side_configs_for_target(root, &target.id, Some(&snap));
+            } else if target.id == WORKSPACE_ENTERPRISE_ID {
+                // Switching into built-in default enterprise profile without prior snapshot:
+                // keep all existing legacy company settings & side configs intact on disk.
             } else {
-                // Brand new company/generic profile starts with clean defaults (never leaks prev company's IP/cookies)
+                // Brand new company/generic profile starts with clean defaults (never leaks prev company's IP/cookies/tokens)
                 settings.worktime = default_worktime_config();
                 settings.cookies.clear();
                 next_api_cfg = Some(ApiConfig::default());
+                apply_side_configs_for_target(root, &target.id, None);
             }
         }
 
@@ -783,6 +881,7 @@ pub async fn switch_workspace(
     }
 
     update_cache(&saved_reg);
+    reset_attendance_runtime_session();
 
     // Restart sidecar engine cleanly so new workspace cookies/host/rules take effect immediately
     let sc = app.state::<Sidecar>();
@@ -806,16 +905,19 @@ pub async fn switch_workspace(
     Ok(saved_reg)
 }
 
-#[tauri::command]
-pub fn upsert_workspace(
-    app: AppHandle,
+pub fn upsert_workspace_in_root(
+    root: &Path,
     mut profile: WorkspaceProfile,
 ) -> Result<WorkspaceRegistryState, String> {
-    let root = data_root_dir(&app)?;
-    let mut registry = load_registry_from_root(&root)?;
+    let mut registry = load_registry_from_root(root)?;
     let now = now_iso();
 
-    if profile.name.trim().is_empty() {
+    profile.name = profile.name.trim().to_string();
+    profile.company_name = profile.company_name.trim().to_string();
+    profile.nav_group_title = profile.nav_group_title.trim().to_string();
+    profile.description = profile.description.trim().to_string();
+
+    if profile.name.is_empty() {
         return Err("工作空间名称不能为空".to_string());
     }
     if profile.id.trim().is_empty() {
@@ -842,7 +944,16 @@ pub fn upsert_workspace(
         registry.profiles.push(profile);
     }
 
-    let saved = save_registry_to_root(&root, &registry)?;
+    save_registry_to_root(root, &registry)
+}
+
+#[tauri::command]
+pub fn upsert_workspace(
+    app: AppHandle,
+    profile: WorkspaceProfile,
+) -> Result<WorkspaceRegistryState, String> {
+    let root = data_root_dir(&app)?;
+    let saved = upsert_workspace_in_root(&root, profile)?;
     update_cache(&saved);
     let _ = app.emit("workspace-changed", &saved);
     Ok(saved)
@@ -1146,5 +1257,101 @@ mod tests {
         assert_eq!(reg.active_workspace_id, imported_prof.id);
         assert_eq!(other_settings.worktime["ip"], json!("acme.corp:9000"));
         assert!(other_settings.cookies.is_empty());
+    }
+
+    #[test]
+    fn test_edit_enterprise_default_company_name_and_profile_persists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = load_registry_from_root(tmp.path()).unwrap();
+        let mut enterprise = reg
+            .profiles
+            .into_iter()
+            .find(|p| p.id == WORKSPACE_ENTERPRISE_ID)
+            .unwrap();
+        enterprise.name = "国寿财险研发台".to_string();
+        enterprise.company_name = "中国人寿财产保险".to_string();
+        enterprise.nav_group_title = "财险研发".to_string();
+        enterprise.work_start_time = "08:45".to_string();
+        enterprise.work_end_time = "17:45".to_string();
+        enterprise.rd_ratio_target = 0.75;
+
+        let saved = upsert_workspace_in_root(tmp.path(), enterprise).unwrap();
+        let reloaded = load_registry_from_root(tmp.path()).unwrap();
+        assert_eq!(saved, reloaded);
+        let updated = reloaded
+            .profiles
+            .iter()
+            .find(|p| p.id == WORKSPACE_ENTERPRISE_ID)
+            .unwrap();
+        assert!(updated.builtin);
+        assert_eq!(updated.name, "国寿财险研发台");
+        assert_eq!(updated.company_name, "中国人寿财产保险");
+        assert_eq!(updated.nav_group_title, "财险研发");
+        assert_eq!(updated.work_start_time, "08:45");
+        assert_eq!(updated.work_end_time, "17:45");
+        assert!((updated.rd_ratio_target - 0.75).abs() < 1e-6);
+        assert!(profile_has_plugin(updated, PLUGIN_DEVOPS));
+        assert!(profile_has_plugin(updated, PLUGIN_ATTENDANCE));
+        assert!(profile_has_plugin(updated, PLUGIN_INSURANCE_POLICY));
+    }
+
+    #[test]
+    fn test_workspace_switch_preserves_attendance_policy_and_tencent_docs_losslessly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.worktime["ip"] = json!("9.0.16.159:8880");
+        settings.worktime["branch_user_tag"] = json!("meng");
+        settings.cookies.push(CookieRec {
+            name: "DEVOPS_SID".into(),
+            value: "token-company-a".into(),
+            domain: "9.0.16.159".into(),
+            path: "/".into(),
+        });
+
+        // Seed existing company's attendance, policy_tools, and tencent_docs configs
+        let mut att_a = AttendanceConfig::default();
+        att_a.job_number = 123456;
+        att_a.x_token = "att-secret-a".to_string();
+        att_a.overtime_hourly_rate = 450.0;
+        save_attendance_config_to_root(tmp.path(), &att_a).unwrap();
+
+        let mut pol_a = PolicyToolsConfig::default();
+        pol_a.pipeline.policy_no = "POLICY-A-888".to_string();
+        save_policy_tools_config_in_root(tmp.path(), pol_a).unwrap();
+
+        let mut td_a = TencentDocsConfig::default();
+        td_a.mcp_token = "td-token-a".to_string();
+        save_tencent_docs_to_root(tmp.path(), td_a).unwrap();
+
+        // 1. Switch enterprise-default -> generic-work: Company A configs are snapshotted & isolated
+        let _ = switch_workspace_in_root(tmp.path(), WORKSPACE_GENERIC_ID, &mut settings, None)
+            .unwrap();
+        let att_in_generic = load_attendance_config_from_root(tmp.path()).unwrap();
+        assert_eq!(att_in_generic.job_number, 0);
+        assert!(att_in_generic.x_token.is_empty());
+        let td_in_generic = load_tencent_docs_from_root(tmp.path()).unwrap();
+        assert!(td_in_generic.mcp_token.is_empty());
+
+        // 2. Switch generic-work -> personal -> enterprise-default
+        let _ = switch_workspace_in_root(tmp.path(), WORKSPACE_PERSONAL_ID, &mut settings, None)
+            .unwrap();
+        let _ = switch_workspace_in_root(tmp.path(), WORKSPACE_ENTERPRISE_ID, &mut settings, None)
+            .unwrap();
+
+        // 3. Verify 100% of Company A's original configs are restored!
+        assert_eq!(settings.worktime["ip"], json!("9.0.16.159:8880"));
+        assert_eq!(settings.worktime["branch_user_tag"], json!("meng"));
+        assert_eq!(settings.cookies[0].value, "token-company-a");
+
+        let att_restored = load_attendance_config_from_root(tmp.path()).unwrap();
+        assert_eq!(att_restored.job_number, 123456);
+        assert_eq!(att_restored.x_token, "att-secret-a");
+        assert!((att_restored.overtime_hourly_rate - 450.0).abs() < 1e-6);
+
+        let pol_restored = load_policy_tools_config_from_root(tmp.path()).unwrap();
+        assert_eq!(pol_restored.pipeline.policy_no, "POLICY-A-888");
+
+        let td_restored = load_tencent_docs_from_root(tmp.path()).unwrap();
+        assert_eq!(td_restored.mcp_token, "td-token-a");
     }
 }

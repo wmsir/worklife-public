@@ -623,10 +623,11 @@ export function WorkspacesPage() {
                     <button
                       type="button"
                       onClick={() => openEditProfileModal(prof)}
-                      title="编辑空间基本信息"
-                      className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+                      title="编辑公司名称、空间名、作息与主题色"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
                     >
-                      <Pencil className="h-3.5 w-3.5" />
+                      <Pencil className="h-3 w-3" />
+                      <span>编辑名称</span>
                     </button>
                     {prof.mode !== "personal" && (
                       <button
@@ -676,14 +677,42 @@ export function WorkspacesPage() {
               </p>
             </div>
             {inspectedProfile.mode !== "personal" && (
-              <button
-                type="button"
-                onClick={() => void handleOpenExport(inspectedProfile.id, false)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>导出此公司配置包</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {inspectedProfile.enabledPlugins.length < BUILTIN_PLUGINS.length && (
+                  <button
+                    type="button"
+                    disabled={savingProfile}
+                    onClick={async () => {
+                      setSavingProfile(true);
+                      try {
+                        await upsertWorkspace({
+                          ...inspectedProfile,
+                          enabledPlugins: BUILTIN_PLUGINS.map((p) => p.id),
+                        });
+                        toast.success(
+                          `已为「${inspectedProfile.companyName || inspectedProfile.name}」一键启用全部 ${BUILTIN_PLUGINS.length} 个企业与效率插件`,
+                        );
+                      } catch (e) {
+                        toast.error(String(e));
+                      } finally {
+                        setSavingProfile(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>一键启用全部企业插件</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleOpenExport(inspectedProfile.id, false)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>导出此公司配置包</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -1077,9 +1106,12 @@ export function WorkspacesPage() {
                     type="text"
                     value={editDraft.companyName}
                     onChange={(e) => setEditDraft({ ...editDraft, companyName: e.target.value })}
-                    placeholder="如 ACME Corp（可选）"
+                    placeholder="如 XX科技有限公司 / 财险研发部"
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
                   />
+                  <span className="mt-1 block text-[10px] text-slate-400">
+                    将自动显示在左侧栏工作空间卡片、日报标题与窗口标题中
+                  </span>
                 </label>
                 <label className="block">
                   <span className="font-medium text-slate-700">侧栏工作分组标题</span>
@@ -1090,10 +1122,13 @@ export function WorkspacesPage() {
                     placeholder="默认：工作"
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
                   />
+                  <span className="mt-1 block text-[10px] text-slate-400">
+                    自定义侧边栏「我的项目空间」中工作菜单的折叠分组名
+                  </span>
                 </label>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <label className="block">
                   <span className="font-medium text-slate-700">上班时间</span>
                   <input
@@ -1109,6 +1144,21 @@ export function WorkspacesPage() {
                     type="time"
                     value={editDraft.workEndTime}
                     onChange={(e) => setEditDraft({ ...editDraft, workEndTime: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-medium text-slate-700">研发工时目标%</span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={90}
+                    step={5}
+                    value={Math.round((editDraft.rdRatioTarget ?? 0.7) * 100)}
+                    onChange={(e) => {
+                      const pct = Math.max(10, Math.min(90, Number(e.target.value) || 70));
+                      setEditDraft({ ...editDraft, rdRatioTarget: pct / 100 });
+                    }}
                     className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs"
                   />
                 </label>

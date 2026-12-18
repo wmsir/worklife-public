@@ -151,10 +151,14 @@ export function OnboardingWizardModal({ open, onClose }: Props) {
   );
 
   const [selectedId, setSelectedId] = useState<string>("general-office");
+  const [companyNameInput, setCompanyNameInput] = useState<string>("");
   const [appearance, setAppearance] = useState<LwAppearancePrefs>(() => loadAppearancePrefs());
   const [applying, setApplying] = useState(false);
 
   if (!open) return null;
+
+  const selectedPreset =
+    INDUSTRY_PRESETS.find((p) => p.id === selectedId) ?? INDUSTRY_PRESETS[1];
 
   const markDone = () => {
     try {
@@ -165,20 +169,37 @@ export function OnboardingWizardModal({ open, onClose }: Props) {
   };
 
   const handleApply = async () => {
-    const preset = INDUSTRY_PRESETS.find((p) => p.id === selectedId) ?? INDUSTRY_PRESETS[1];
+    const preset = selectedPreset;
+    const customCompany = companyNameInput.trim();
     setApplying(true);
     try {
       saveAppearancePrefs(appearance);
       const profiles = workspaceState?.profiles ?? [];
       const existing = profiles.find((p) => p.id === preset.targetProfileId);
 
-      if (preset.mode === "personal" || preset.targetProfileId === "enterprise-default") {
+      if (preset.mode === "personal") {
+        await switchWorkspace(preset.targetProfileId);
+      } else if (preset.targetProfileId === "enterprise-default") {
+        if (existing) {
+          const mergedPlugins = Array.from(
+            new Set([...existing.enabledPlugins, ...preset.plugins]),
+          );
+          const needsUpdate =
+            Boolean(customCompany) || mergedPlugins.length !== existing.enabledPlugins.length;
+          if (needsUpdate) {
+            await upsertWorkspace({
+              ...existing,
+              companyName: customCompany || existing.companyName,
+              enabledPlugins: mergedPlugins,
+            });
+          }
+        }
         await switchWorkspace(preset.targetProfileId);
       } else if (existing) {
         await upsertWorkspace({
           ...existing,
           name: preset.profileName,
-          companyName: preset.companyName,
+          companyName: customCompany || preset.companyName,
           navGroupTitle: preset.navGroupTitle,
           enabledPlugins: preset.plugins,
           workStartTime: preset.workStart,
@@ -188,8 +209,8 @@ export function OnboardingWizardModal({ open, onClose }: Props) {
       } else {
         await upsertWorkspace({
           id: preset.targetProfileId,
-          name: preset.profileName,
-          companyName: preset.companyName,
+          name: customCompany ? `${customCompany} · 工作空间` : preset.profileName,
+          companyName: customCompany || preset.companyName,
           description: preset.desc,
           mode: preset.mode,
           icon: preset.id,
@@ -306,6 +327,22 @@ export function OnboardingWizardModal({ open, onClose }: Props) {
                 );
               })}
             </div>
+            {selectedPreset.mode !== "personal" && (
+              <div className="mt-3 rounded-xl border border-blue-200/80 bg-blue-50/40 px-3.5 py-2.5">
+                <label className="block text-xs">
+                  <span className="font-semibold text-slate-700">
+                    您的公司 / 组织名称（可选，随时可在设置中修改）
+                  </span>
+                  <input
+                    type="text"
+                    value={companyNameInput}
+                    onChange={(e) => setCompanyNameInput(e.target.value)}
+                    placeholder="例如：XX科技有限公司 / 财险研发部（留空则保持默认）"
+                    className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+                  />
+                </label>
+              </div>
+            )}
           </div>
 
           {/* 2. 护眼配色与舒适字号 */}

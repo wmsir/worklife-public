@@ -136,6 +136,11 @@ export default function App() {
     settings,
     todos,
     tasks,
+    notes,
+    habits,
+    countdowns,
+    finance,
+    workspaceState,
     activeWorkspace,
     setUser,
     setWorkspaceState,
@@ -147,6 +152,11 @@ export default function App() {
       settings: s.settings,
       todos: s.todos,
       tasks: s.tasks,
+      notes: s.notes,
+      habits: s.habits,
+      countdowns: s.countdowns,
+      finance: s.finance,
+      workspaceState: s.workspaceState,
       activeWorkspace: s.activeWorkspace,
       setUser: s.setUser,
       setWorkspaceState: s.setWorkspaceState,
@@ -352,6 +362,46 @@ export default function App() {
     }
   }, [initialized, settings, activeWorkspace, setUser]);
 
+  const hasExistingUserData = Boolean(
+    settings &&
+      (settings.cookies.length > 0 ||
+        Boolean(settings.lastUser) ||
+        todos.length > 0 ||
+        tasks.length > 0 ||
+        notes.length > 0 ||
+        habits.length > 0 ||
+        countdowns.length > 0 ||
+        (finance?.transactions?.length ?? 0) > 0 ||
+        (settings.worktime.ip.trim() !== "" &&
+          settings.worktime.ip.trim() !== "devops.example.local") ||
+        (settings.worktime.space_id.trim() !== "" && settings.worktime.space_id.trim() !== "1") ||
+        (settings.worktime.branch_projects?.length ?? 0) > 0 ||
+        (settings.worktime.miss_check_members?.length ?? 0) > 0 ||
+        Object.keys(settings.worktime.branch_default_reviewers ?? {}).length > 0 ||
+        settings.worktime.wechat_config?.enabled ||
+        Boolean(settings.worktime.wechat_config?.url?.trim()) ||
+        Boolean(settings.worktime.wechat_config?.webhook_url?.trim()) ||
+        Boolean(settings.worktime.wechat_config?.sys_id?.trim()) ||
+        (workspaceState?.profiles ?? []).some(
+          (p) =>
+            !p.builtin ||
+            (p.id === "enterprise-default" &&
+              (p.companyName !== "企业研发工作台" ||
+                p.name !== "默认企业工作空间" ||
+                (p.customLinks?.length ?? 0) > 0)),
+        )),
+  );
+
+  useEffect(() => {
+    if (initialized && hasExistingUserData && !onboardingDismissed) {
+      try {
+        window.localStorage.setItem(ONBOARDING_DONE_KEY, "1");
+      } catch {
+        // ignore
+      }
+    }
+  }, [initialized, hasExistingUserData, onboardingDismissed]);
+
   if (!initialized) {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-[#f5f7fa] text-sm text-slate-500">
@@ -407,13 +457,7 @@ export default function App() {
       <ConfirmDialogHost />
       <BreakLockOverlay />
       <OnboardingWizardModal
-        open={
-          initialized &&
-          !onboardingDismissed &&
-          !(settings?.cookies?.length) &&
-          todos.length === 0 &&
-          tasks.length === 0
-        }
+        open={initialized && !onboardingDismissed && !hasExistingUserData}
         onClose={() => setOnboardingDismissed(true)}
       />
     </>

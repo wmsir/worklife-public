@@ -388,7 +388,7 @@ pub fn base64_decode(raw: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn policy_tools_config_path(root: &Path) -> PathBuf {
+pub fn policy_tools_config_path(root: &Path) -> PathBuf {
     meta_dir(root).join("policy_tools_config.json")
 }
 

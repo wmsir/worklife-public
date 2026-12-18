@@ -925,8 +925,17 @@ pub fn build_daily_summary_from_root(
         })
         .collect();
 
+    let company_title = active_ws
+        .filter(|p| p.mode != "personal")
+        .map(|p| p.company_name.trim())
+        .filter(|s| !s.is_empty());
+    let work_report_heading = match company_title {
+        Some(cn) => format!("## 📋 工作日报 · {cn} · {valid_date}"),
+        None => format!("## 📋 工作日报 · {valid_date}"),
+    };
+
     let mut work_lines = vec![
-        format!("## 📋 工作日报 · {valid_date}"),
+        work_report_heading,
         String::new(),
         format!(
             "- 工作专注/时间块累计：**{} 分钟**（{:.1} 小时）",

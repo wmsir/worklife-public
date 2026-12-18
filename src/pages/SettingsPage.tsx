@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  Building2,
   Calculator,
+  Check,
   Clock,
   Coffee,
   Download,
@@ -12,6 +14,7 @@ import {
   FolderOpen,
   FolderSearch,
   Import,
+  Layers,
   Loader2,
   Lock,
   Palette,
@@ -31,6 +34,12 @@ import { confirmDialog } from "../components/ConfirmDialog";
 import { OnboardingWizardModal } from "../components/OnboardingWizardModal";
 import { WechatPreviewCard } from "../components/WechatPreviewCard";
 import {
+  BUILTIN_PLUGINS,
+  PLUGIN_ATTENDANCE,
+  isPersonalOnlyMode,
+  isPluginEnabled,
+} from "../core/pluginRegistry";
+import {
   FONT_SCALE_OPTIONS,
   THEME_OPTIONS,
   loadAppearancePrefs,
@@ -45,7 +54,13 @@ import {
   formatStrictPolicySummary,
   formatWorkDaysSummary,
 } from "../lib/breakSchedule";
-import type { CookieRec, ReleaseUpdateInfo, Settings, WechatConfig } from "../lib/types";
+import type {
+  CookieRec,
+  ReleaseUpdateInfo,
+  Settings,
+  WechatConfig,
+  WorkspaceProfile,
+} from "../lib/types";
 import { APP_RELEASE_DATE, APP_VERSION } from "../lib/version";
 import {
   WECHAT_TEMPLATE_FIELDS,
@@ -56,7 +71,7 @@ import {
   formatWechatSampleText,
 } from "../lib/wechatTemplates";
 import { useAppStore } from "../store/appStore";
-import { useFocusStore, useLogStore } from "../store/runtimeStore";
+import { useAttendanceStore, useFocusStore, useLogStore } from "../store/runtimeStore";
 
 function cloneSettings(s: Settings): Settings {
   return JSON.parse(JSON.stringify(s)) as Settings;
@@ -66,11 +81,27 @@ export function SettingsPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const breakLockSectionRef = useRef<HTMLElement | null>(null);
-  const { settings, saveSettings, chooseDataRoot, setUser, pushLog } = useAppStore(
+  const {
+    settings,
+    workspaceState,
+    activeWorkspace,
+    saveSettings,
+    chooseDataRoot,
+    switchWorkspace,
+    upsertWorkspace,
+    toggleWorkspacePlugin,
+    setUser,
+    pushLog,
+  } = useAppStore(
     useShallow((s) => ({
       settings: s.settings,
+      workspaceState: s.workspaceState,
+      activeWorkspace: s.activeWorkspace,
       saveSettings: s.saveSettings,
       chooseDataRoot: s.chooseDataRoot,
+      switchWorkspace: s.switchWorkspace,
+      upsertWorkspace: s.upsertWorkspace,
+      toggleWorkspacePlugin: s.toggleWorkspacePlugin,
       setUser: s.setUser,
       pushLog: s.pushLog,
     })),
@@ -106,6 +137,24 @@ export function SettingsPage() {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<ReleaseUpdateInfo | null>(null);
+  const [companyEditState, setCompanyEditState] = useState<{
+    wsKey: string;
+    draft: WorkspaceProfile;
+  } | null>(null);
+  const [savingCompany, setSavingCompany] = useState(false);
+  const [switchingWs, setSwitchingWs] = useState(false);
+  const [togglingPluginId, setTogglingPluginId] = useState<string | null>(null);
+
+  const activeWsKey = activeWorkspace ? `${activeWorkspace.id}:${activeWorkspace.updatedAt}` : "";
+  const companyDraft: WorkspaceProfile | null = activeWorkspace
+    ? companyEditState && companyEditState.wsKey === activeWsKey
+      ? companyEditState.draft
+      : activeWorkspace
+    : null;
+  const setCompanyDraft = (next: WorkspaceProfile) => {
+    if (!activeWsKey) return;
+    setCompanyEditState({ wsKey: activeWsKey, draft: next });
+  };
 
   const {
     breakReminderMins,
@@ -520,6 +569,28 @@ export function SettingsPage() {
 
     setSaving(true);
     try {
+      if (
+        activeWorkspace &&
+        companyDraft &&
+        !isPersonalOnlyMode(activeWorkspace) &&
+        companyDraft.name.trim() &&
+        (companyDraft.name.trim() !== activeWorkspace.name ||
+          companyDraft.companyName.trim() !== activeWorkspace.companyName ||
+          (companyDraft.navGroupTitle.trim() || "工作") !== activeWorkspace.navGroupTitle ||
+          companyDraft.workStartTime !== activeWorkspace.workStartTime ||
+          companyDraft.workEndTime !== activeWorkspace.workEndTime ||
+          companyDraft.rdRatioTarget !== activeWorkspace.rdRatioTarget ||
+          companyDraft.color !== activeWorkspace.color ||
+          companyDraft.description.trim() !== activeWorkspace.description)
+      ) {
+        await upsertWorkspace({
+          ...companyDraft,
+          name: companyDraft.name.trim(),
+          companyName: companyDraft.companyName.trim(),
+          navGroupTitle: companyDraft.navGroupTitle.trim() || "工作",
+          description: companyDraft.description.trim(),
+        });
+      }
       const saved = await saveSettings(toSave);
       markDraftDirty(false);
       const cloned = cloneSettings(saved);
@@ -596,6 +667,68 @@ export function SettingsPage() {
     const cur = wx[key] || "";
     const sep = cur && !cur.endsWith(" ") && !cur.endsWith("\n") ? " " : "";
     updateWx(key, `${cur}${sep}${token}`);
+  };
+
+  const handleSaveCompanyProfile = async (syncSchedule = false) => {
+    if (!companyDraft) return;
+    if (!companyDraft.name.trim()) {
+      toast.error("工作空间名称不能为空");
+      return;
+    }
+    setSavingCompany(true);
+    try {
+      await upsertWorkspace({
+        ...companyDraft,
+        name: companyDraft.name.trim(),
+        companyName: companyDraft.companyName.trim(),
+        navGroupTitle: companyDraft.navGroupTitle.trim() || "工作",
+        description: companyDraft.description.trim(),
+      });
+      if (syncSchedule) {
+        setBreakConfig({
+          workStartTime: companyDraft.workStartTime,
+          workEndTime: companyDraft.workEndTime,
+        });
+        if (isPluginEnabled(companyDraft, PLUGIN_ATTENDANCE)) {
+          try {
+            const attStore = useAttendanceStore.getState();
+            const curAtt = attStore.config ?? (await api.getAttendanceConfig());
+            await attStore.saveAttendanceConfig({
+              ...curAtt,
+              workStartTime: companyDraft.workStartTime,
+              workEndTime: companyDraft.workEndTime,
+            });
+          } catch {
+            // Attendance sync is best-effort
+          }
+        }
+      }
+      toast.success(
+        syncSchedule
+          ? `已保存「${companyDraft.companyName.trim() || companyDraft.name.trim()}」公司配置，并同步作息至定时休息与考勤`
+          : `已保存「${companyDraft.companyName.trim() || companyDraft.name.trim()}」公司配置`,
+      );
+    } catch (e) {
+      toast.error(`保存公司配置失败: ${String(e)}`);
+    } finally {
+      setSavingCompany(false);
+    }
+  };
+
+  const handleEnableAllEnterprisePlugins = async () => {
+    if (!activeWorkspace) return;
+    setSavingCompany(true);
+    try {
+      await upsertWorkspace({
+        ...activeWorkspace,
+        enabledPlugins: BUILTIN_PLUGINS.map((p) => p.id),
+      });
+      toast.success(`已一键启用全部 ${BUILTIN_PLUGINS.length} 项企业与效率功能，原有配置完整保留`);
+    } catch (e) {
+      toast.error(`启用失败: ${String(e)}`);
+    } finally {
+      setSavingCompany(false);
+    }
   };
 
   const handleExportSanitizedConfig = async () => {
@@ -844,6 +977,312 @@ export function SettingsPage() {
       </section>
 
       <OnboardingWizardModal open={wizardOpen} onClose={() => setWizardOpen(false)} />
+
+      {/* 当前公司与工作空间配置（存量公司配置直达编辑） */}
+      {activeWorkspace && companyDraft && (
+        <section className="rounded-2xl border border-blue-200/80 bg-white p-5 shadow-2xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white shadow-2xs"
+                style={{ backgroundColor: companyDraft.color || "#2563eb" }}
+              >
+                <Building2 className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    当前公司与工作空间配置
+                  </h2>
+                  <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                    {companyDraft.companyName.trim() || companyDraft.name}
+                  </span>
+                  {activeWorkspace.id === "enterprise-default" && (
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                      兼容全部历史公司配置
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  自由配置公司名称、工作空间显示名、侧栏菜单分组名、标准上下班时间与研运工时目标比；所有原有 DevOps / 考勤 / 保单 / 企微 / 腾讯文档配置按工作空间独立保存、无缝兼容。
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="切换当前工作空间"
+                disabled={switchingWs}
+                value={activeWorkspace.id}
+                onChange={async (e) => {
+                  const nextId = e.target.value;
+                  if (!nextId || nextId === activeWorkspace.id) return;
+                  setSwitchingWs(true);
+                  try {
+                    await switchWorkspace(nextId);
+                    const target = workspaceState?.profiles.find((p) => p.id === nextId);
+                    toast.success(`已切换至「${target?.companyName || target?.name || nextId}」`);
+                  } catch (err) {
+                    toast.error(String(err));
+                  } finally {
+                    setSwitchingWs(false);
+                  }
+                }}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none"
+              >
+                {(workspaceState?.profiles ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.mode !== "personal" && p.companyName.trim()
+                      ? `${p.companyName.trim()} (${p.name})`
+                      : p.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => navigate("/workspaces")}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Layers className="h-3.5 w-3.5 text-blue-600" />
+                <span>多公司 / 插件中心</span>
+              </button>
+            </div>
+          </div>
+
+          {isPersonalOnlyMode(activeWorkspace) ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-pink-200 bg-pink-50/60 px-4 py-3 text-xs text-pink-900">
+              <div>
+                <div className="font-semibold">当前处于「纯个人生活模式」，所有公司功能已暂时隐藏</div>
+                <div className="mt-0.5 text-[11px] text-pink-700">
+                  您之前配置的公司 DevOps、考勤、保单工具、企微与腾讯文档数据均完整保存在企业工作空间中，随时一键切回即可恢复全部功能。
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={switchingWs}
+                onClick={async () => {
+                  setSwitchingWs(true);
+                  try {
+                    await switchWorkspace("enterprise-default");
+                    toast.success("已切回企业工作空间，原有公司功能与配置已全部恢复");
+                  } catch (err) {
+                    toast.error(String(err));
+                  } finally {
+                    setSwitchingWs(false);
+                  }
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                <span>切回企业工作空间</span>
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+                <label className="block">
+                  <span className="text-xs font-medium text-slate-700">公司 / 组织名称</span>
+                  <input
+                    type="text"
+                    value={companyDraft.companyName}
+                    onChange={(e) =>
+                      setCompanyDraft({ ...companyDraft, companyName: e.target.value })
+                    }
+                    placeholder="如 XX科技有限公司 / 财险研发部"
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                  />
+                  <span className="mt-1 block text-[10px] text-slate-400">
+                    显示于左侧栏顶部卡片、窗口标题与每日工作日报抬头
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="text-xs font-medium text-slate-700">工作空间档案名 *</span>
+                  <input
+                    type="text"
+                    value={companyDraft.name}
+                    onChange={(e) => setCompanyDraft({ ...companyDraft, name: e.target.value })}
+                    placeholder="如 默认企业工作空间"
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                  />
+                  <span className="mt-1 block text-[10px] text-slate-400">
+                    多公司切换时的档案名称标识
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="text-xs font-medium text-slate-700">侧栏工作分组标题</span>
+                  <input
+                    type="text"
+                    value={companyDraft.navGroupTitle}
+                    onChange={(e) =>
+                      setCompanyDraft({ ...companyDraft, navGroupTitle: e.target.value })
+                    }
+                    placeholder="默认：工作"
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                  />
+                  <span className="mt-1 block text-[10px] text-slate-400">
+                    左侧「我的项目空间」中工作树节点的自定义名称
+                  </span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3.5 md:grid-cols-4">
+                <label className="block">
+                  <span className="text-xs font-medium text-slate-700">标准上班时间</span>
+                  <input
+                    type="time"
+                    value={companyDraft.workStartTime}
+                    onChange={(e) =>
+                      setCompanyDraft({ ...companyDraft, workStartTime: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-medium text-slate-700">标准下班时间</span>
+                  <input
+                    type="time"
+                    value={companyDraft.workEndTime}
+                    onChange={(e) =>
+                      setCompanyDraft({ ...companyDraft, workEndTime: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-medium text-slate-700">
+                    研发工时目标比（当前 {Math.round((companyDraft.rdRatioTarget ?? 0.7) * 100)}%:
+                    {100 - Math.round((companyDraft.rdRatioTarget ?? 0.7) * 100)}%）
+                  </span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={90}
+                    step={5}
+                    value={Math.round((companyDraft.rdRatioTarget ?? 0.7) * 100)}
+                    onChange={(e) => {
+                      const pct = Math.max(10, Math.min(90, Number(e.target.value) || 70));
+                      setCompanyDraft({ ...companyDraft, rdRatioTarget: pct / 100 });
+                    }}
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-medium text-slate-700">空间标识色</span>
+                  <div className="mt-1 flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={companyDraft.color || "#2563eb"}
+                      onChange={(e) => setCompanyDraft({ ...companyDraft, color: e.target.value })}
+                      className="h-[34px] w-12 cursor-pointer rounded-xl border border-slate-200 bg-white p-1"
+                    />
+                    <span className="font-mono text-[11px] text-slate-500">
+                      {companyDraft.color || "#2563eb"}
+                    </span>
+                  </div>
+                </label>
+              </div>
+
+              <label className="block">
+                <span className="text-xs font-medium text-slate-700">公司 / 部门说明备注</span>
+                <input
+                  type="text"
+                  value={companyDraft.description}
+                  onChange={(e) =>
+                    setCompanyDraft({ ...companyDraft, description: e.target.value })
+                  }
+                  placeholder="选填：如 财产险研发团队 · 内网 DevOps + 考勤 + 保单流水线"
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                />
+              </label>
+
+              {/* 当前空间已启用企业能力快速核对与一键恢复 */}
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-700">
+                    当前公司已挂载模块（{activeWorkspace.enabledPlugins.length}/{BUILTIN_PLUGINS.length}，点击即可开关）
+                  </span>
+                  {activeWorkspace.enabledPlugins.length < BUILTIN_PLUGINS.length && (
+                    <button
+                      type="button"
+                      disabled={savingCompany}
+                      onClick={() => void handleEnableAllEnterprisePlugins()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      <ShieldCheck className="h-3 w-3" />
+                      <span>一键启用全部企业功能</span>
+                    </button>
+                  )}
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {BUILTIN_PLUGINS.map((plug) => {
+                    const enabled = isPluginEnabled(activeWorkspace, plug.id);
+                    const busy = togglingPluginId === plug.id;
+                    return (
+                      <button
+                        key={plug.id}
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setTogglingPluginId(plug.id);
+                          try {
+                            await toggleWorkspacePlugin(activeWorkspace.id, plug.id, !enabled);
+                            toast.success(`${plug.shortName} 已${!enabled ? "启用" : "停用"}`);
+                          } catch (err) {
+                            toast.error(String(err));
+                          } finally {
+                            setTogglingPluginId(null);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                          enabled
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                            : "border-slate-200 bg-white text-slate-400 hover:border-blue-300 hover:text-blue-600"
+                        }`}
+                      >
+                        {busy ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : enabled ? (
+                          <Check className="h-3 w-3 text-emerald-600" />
+                        ) : (
+                          <span className="h-1.5 w-1.5 rounded-full bg-slate-300" />
+                        )}
+                        <span>{plug.shortName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={savingCompany}
+                  onClick={() => void handleSaveCompanyProfile(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                >
+                  <Clock className="h-3.5 w-3.5" />
+                  <span>保存并同步作息到休息锁屏/考勤</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingCompany}
+                  onClick={() => void handleSaveCompanyProfile(false)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {savingCompany ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  <span>保存公司配置</span>
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>

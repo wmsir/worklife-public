@@ -466,8 +466,24 @@ export function Layout() {
     return { matchedTasks, matchedTodos, matchedNotes };
   }, [searchText, tasks, todos, notes]);
 
+  useEffect(() => {
+    const company = !personalMode ? activeWorkspace?.companyName?.trim() : "";
+    const wsName = !personalMode ? activeWorkspace?.name?.trim() : "";
+    if (company) {
+      document.title = `${company} · LifeWork`;
+    } else if (wsName) {
+      document.title = `${wsName} · LifeWork`;
+    } else {
+      document.title = "LifeWork · 工作与生活管理";
+    }
+  }, [activeWorkspace, personalMode]);
+
   const breadcrumb = useMemo(() => {
     const p = location.pathname;
+    const workLabel =
+      (!personalMode &&
+        (activeWorkspace?.navGroupTitle?.trim() || activeWorkspace?.companyName?.trim())) ||
+      "工作";
     if (p === "/today") return ["工作区", "今日焦点"];
     if (p === "/focus") return ["工作区", "番茄专注工作室"];
     if (p === "/calendar") return ["工作区", "全景月历"];
@@ -485,20 +501,20 @@ export function Layout() {
     if (p === "/life/self-care") return ["生活", "身心修整与周期保养"];
     if (p === "/life/journal") return ["生活", "每日简记与复盘"];
     if (p === "/life/finance") return ["生活", "轻记账与预算"];
-    if (p === "/work/overview") return ["工作", "概览"];
-    if (p === "/work/attendance") return ["工作", "考勤打卡"];
-    if (p === "/work/report") return ["工作", "填报与检查"];
-    if (p === "/work/flow") return ["工作", "任务流转与检查单"];
-    if (p === "/work/miss") return ["工作", "缺报提醒"];
-    if (p === "/work/team") return ["工作", "团队统计"];
-    if (p === "/work/branch") return ["工作", "创建分支"];
-    if (p === "/work/mr") return ["工作", "提交 MR"];
-    if (p === "/work/ledger") return ["工作", "任务台账（离线）"];
-    if (p === "/work/weekly") return ["工作", "工作周报"];
-    if (p === "/work/policy-preview") return ["工作", "保函/保单预览"];
-    if (p === "/work/policy-pipeline") return ["工作", "一键出单流水线"];
+    if (p === "/work/overview") return [workLabel, "概览"];
+    if (p === "/work/attendance") return [workLabel, "考勤打卡"];
+    if (p === "/work/report") return [workLabel, "填报与检查"];
+    if (p === "/work/flow") return [workLabel, "任务流转与检查单"];
+    if (p === "/work/miss") return [workLabel, "缺报提醒"];
+    if (p === "/work/team") return [workLabel, "团队统计"];
+    if (p === "/work/branch") return [workLabel, "创建分支"];
+    if (p === "/work/mr") return [workLabel, "提交 MR"];
+    if (p === "/work/ledger") return [workLabel, "任务台账（离线）"];
+    if (p === "/work/weekly") return [workLabel, "工作周报"];
+    if (p === "/work/policy-preview") return [workLabel, "保函/保单预览"];
+    if (p === "/work/policy-pipeline") return [workLabel, "一键出单流水线"];
     if (p.startsWith("/work/task/")) {
-      return ["工作", "任务详情", decodeURIComponent(p.replace("/work/task/", ""))];
+      return [workLabel, "任务详情", decodeURIComponent(p.replace("/work/task/", ""))];
     }
     if (p.startsWith("/project/")) {
       const id = decodeURIComponent(p.replace("/project/", ""));
@@ -509,7 +525,7 @@ export function Layout() {
       return ["项目", id];
     }
     return ["LifeWork"];
-  }, [location.pathname, projects]);
+  }, [location.pathname, projects, personalMode, activeWorkspace]);
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -745,12 +761,17 @@ export function Layout() {
                 />
                 <div className="min-w-0">
                   <div className="truncate font-semibold text-slate-800">
-                    {activeWorkspace.name}
+                    {!personalMode && activeWorkspace.companyName?.trim()
+                      ? activeWorkspace.companyName.trim()
+                      : activeWorkspace.name}
                   </div>
                   <div className="truncate text-[10px] text-slate-400">
                     {personalMode
                       ? "纯个人生活 · 零工作插件"
-                      : `${activeWorkspace.companyName || "工作空间"} · ${activeWorkspace.enabledPlugins.length}插件`}
+                      : activeWorkspace.companyName?.trim() &&
+                          activeWorkspace.companyName.trim() !== activeWorkspace.name.trim()
+                        ? `${activeWorkspace.name} · ${activeWorkspace.enabledPlugins.length}插件`
+                        : `已启用 ${activeWorkspace.enabledPlugins.length} 个工作插件`}
                   </div>
                 </div>
               </div>
@@ -796,7 +817,11 @@ export function Layout() {
                           className="h-2 w-2 shrink-0 rounded-full"
                           style={{ backgroundColor: prof.color || "#2563eb" }}
                         />
-                        <span className="truncate">{prof.name}</span>
+                        <span className="min-w-0 truncate">
+                          {prof.mode !== "personal" && prof.companyName?.trim()
+                            ? prof.companyName.trim()
+                            : prof.name}
+                        </span>
                       </span>
                       {isCur && <span className="text-[10px] text-blue-600">当前</span>}
                     </button>
@@ -1263,9 +1288,13 @@ export function Layout() {
             </div>
           ) : (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs">
-              <div className="flex items-center justify-between font-medium text-slate-700">
-                <span>DevOps 登录</span>
-                <span className="flex items-center gap-1 rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] text-slate-600">
+              <div className="flex items-center justify-between gap-1 font-medium text-slate-700">
+                <span className="truncate" title={activeWorkspace?.companyName || "DevOps 登录"}>
+                  {activeWorkspace?.companyName?.trim()
+                    ? `${activeWorkspace.companyName.trim()} · DevOps`
+                    : "DevOps 登录"}
+                </span>
+                <span className="flex shrink-0 items-center gap-1 rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] text-slate-600">
                   {authBusy && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
                   {loginPending ? "扫码等待中" : "离线可用"}
                 </span>

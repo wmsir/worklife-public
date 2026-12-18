@@ -43,6 +43,14 @@ struct AttendanceRuntimeTracker {
     last_expired_alert_token: String,
 }
 
+pub fn reset_attendance_runtime_session() {
+    if let Ok(mut rt) = ATTENDANCE_RUNTIME.lock() {
+        rt.session_verified = false;
+        rt.last_ping_at = None;
+        rt.last_expired_alert_token.clear();
+    }
+}
+
 fn should_run_attendance_heartbeat(cfg: &AttendanceConfig, session_verified: bool) -> bool {
     session_verified
         && cfg.enabled
@@ -390,7 +398,7 @@ fn infer_job_number_from_last_user(lu: &Value) -> Option<i64> {
     None
 }
 
-fn attendance_path(root: &Path) -> PathBuf {
+pub fn attendance_path(root: &Path) -> PathBuf {
     meta_dir(root).join("attendance.json")
 }
 

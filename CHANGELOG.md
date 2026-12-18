@@ -2,6 +2,23 @@
 
 All notable changes to **LifeWork Studio** are documented in this file.
 
+## [0.6.1] - 2026-12-18 (Legacy Enterprise Compatibility & First-Class Company Profile Config)
+
+### Added
+- **Direct Company Profile Configuration in System Settings (`/settings`)**:
+  - New prominent **「当前公司与工作空间配置」** panel allowing instant editing of Company/Organization Name (`companyName`), Workspace Display Name (`name`), Sidebar Work Group Title (`navGroupTitle`), Standard Work Hours (`workStartTime` / `workEndTime`, with 1-click sync to Break-Lock & Attendance), R&D/Ops Target Ratio (`rdRatioTarget`), Theme Accent Color, and Description directly on the existing enterprise workspace.
+  - Inline plugin status pills with a 1-click **「一键启用全部企业功能」** recovery button and quick workspace switcher.
+- **Company Branding Reflection Across UI & Reports**:
+  - Configured `companyName` is immediately reflected in the sidebar workspace switcher card, DevOps login card header, `/work/*` breadcrumbs, browser/window title (`<Company> · LifeWork`), and daily work report Markdown headings (`## 📋 工作日报 · <Company> · <Date>`).
+  - Onboarding Wizard now allows specifying an optional Company/Organization Name and preserves existing customizations on `enterprise-default`.
+  - Workspaces page adds an explicit **「编辑名称」** button on every card, exposes R&D target ratio in the edit modal, and provides 1-click enable-all-plugins.
+
+### Fixed
+- **Lossless Multi-Company Snapshot Isolation (`workspaces.rs`)**:
+  - Extended `WorkspaceSnapshot` with backward-compatible optional snapshots for `attendance.json`, `policy_tools_config.json`, and `tencent_docs.json` (plus resetting attendance runtime session verification on switch), guaranteeing 100% lossless round-trip when switching between your primary company workspace, Personal Mode, or additional companies without leaking credentials.
+- **Zero-Interference Upgrade Guard for Existing Company Users (`App.tsx`)**:
+  - Hardened the first-run onboarding trigger so any existing user with configured DevOps IP/space/projects/reviewers/WeChat, saved cookies/lastUser, notes, habits, countdowns, finance records, or customized workspace profiles is never interrupted by the first-run wizard.
+
 ## [0.6.0] - 2026-12-18 (Phase 4 · Cross-Industry & Commercial Release)
 
 ### Added
