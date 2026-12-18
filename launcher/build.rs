@@ -28,7 +28,48 @@ fn main() {
     let obj_path = out_dir.join("launcher_res.o");
     let res_path = out_dir.join("launcher.res");
     let icon_str = icon_path.to_string_lossy().replace('\\', "/");
-    let rc_content = format!("1 ICON \"{icon_str}\"\n");
+    let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.6.0".to_string());
+    let mut ver_nums = pkg_ver
+        .split('.')
+        .map(|s| s.parse::<u16>().unwrap_or(0))
+        .collect::<Vec<_>>();
+    while ver_nums.len() < 4 {
+        ver_nums.push(0);
+    }
+    let ver_comma = format!(
+        "{},{},{},{}",
+        ver_nums[0], ver_nums[1], ver_nums[2], ver_nums[3]
+    );
+    let rc_content = format!(
+        r#"1 ICON "{icon_str}"
+
+1 VERSIONINFO
+FILEVERSION {ver_comma}
+PRODUCTVERSION {ver_comma}
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "FWPT.CN (wmsir)\0"
+      VALUE "FileDescription", "LifeWork Studio - Pluggable Work & Life Desktop Platform\0"
+      VALUE "FileVersion", "{pkg_ver}\0"
+      VALUE "InternalName", "LifeWork\0"
+      VALUE "LegalCopyright", "Copyright (c) 2026 FWPT.CN (wmsir). All rights reserved.\0"
+      VALUE "OriginalFilename", "LifeWork.exe\0"
+      VALUE "ProductName", "LifeWork Studio\0"
+      VALUE "ProductVersion", "{pkg_ver}\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
+"#
+    );
     if let Err(e) = std::fs::write(&rc_path, rc_content) {
         println!("cargo:warning=failed to write launcher.rc: {e}");
         return;

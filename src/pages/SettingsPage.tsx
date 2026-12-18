@@ -6,18 +6,21 @@ import {
   Clock,
   Coffee,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
   FolderSearch,
   Import,
-  Info,
   Loader2,
   Lock,
+  Palette,
+  RefreshCw,
   RotateCcw,
   Save,
   ScrollText,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Volume2,
@@ -25,7 +28,15 @@ import {
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { confirmDialog } from "../components/ConfirmDialog";
+import { OnboardingWizardModal } from "../components/OnboardingWizardModal";
 import { WechatPreviewCard } from "../components/WechatPreviewCard";
+import {
+  FONT_SCALE_OPTIONS,
+  THEME_OPTIONS,
+  loadAppearancePrefs,
+  saveAppearancePrefs,
+  type LwAppearancePrefs,
+} from "../lib/appearance";
 import { api, wtCall } from "../lib/api";
 import {
   type StrictUnlockMode,
@@ -34,7 +45,7 @@ import {
   formatStrictPolicySummary,
   formatWorkDaysSummary,
 } from "../lib/breakSchedule";
-import type { CookieRec, Settings, WechatConfig } from "../lib/types";
+import type { CookieRec, ReleaseUpdateInfo, Settings, WechatConfig } from "../lib/types";
 import { APP_RELEASE_DATE, APP_VERSION } from "../lib/version";
 import {
   WECHAT_TEMPLATE_FIELDS,
@@ -91,6 +102,10 @@ export function SettingsPage() {
   const [resettingTpl, setResettingTpl] = useState(false);
   const [showSysIdPass, setShowSysIdPass] = useState(false);
   const [tplPreviewMode, setTplPreviewMode] = useState(true);
+  const [appearance, setAppearance] = useState<LwAppearancePrefs>(() => loadAppearancePrefs());
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<ReleaseUpdateInfo | null>(null);
 
   const {
     breakReminderMins,
@@ -607,44 +622,228 @@ export function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 pb-8">
-      {/* 系统版本与运行诊断卡 */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 text-xs">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-            <Info className="h-4 w-4" />
+      {/* 系统版本、更新检测与商业授权信息卡 */}
+      <div className="space-y-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-xs font-bold text-white shadow-2xs">
+              LW
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold text-slate-900">LifeWork Studio v{APP_VERSION}</span>
+                <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700">
+                  {draft.portable ? "单文件便携版" : "标准桌面版"}
+                </span>
+                <span className="text-[11px] text-slate-400">发布日期 {APP_RELEASE_DATE}</span>
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500">
+                本地数据主权优先 · 所有任务、专注、身心修整、财务与工作空间配置均保存于您的本地数据根目录。
+              </div>
+            </div>
           </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-slate-900">LifeWork v{APP_VERSION}</span>
-              <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700">
-                {draft.portable ? "单文件便携模式" : "标准桌面模式"}
-              </span>
-              <span className="text-[11px] text-slate-400">构建日期 {APP_RELEASE_DATE}</span>
-            </div>
-            <div className="mt-0.5 text-[11px] text-slate-500">
-              所有任务台账、SQL 脚本、附件模板与待办数据均存储于本地数据根目录。
-            </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setWizardOpen(true)}
+              className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>行业场景向导</span>
+            </button>
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={async () => {
+                setCheckingUpdate(true);
+                try {
+                  const res = await api.checkLatestRelease();
+                  setUpdateInfo(res);
+                  if (res.hasUpdate) {
+                    toast.success(`发现新版本 v${res.latestVersion}（当前 v${res.currentVersion}）`);
+                  } else {
+                    toast.success(`当前已是最新版本 v${res.currentVersion}`);
+                  }
+                } catch (err) {
+                  toast.error(String(err));
+                } finally {
+                  setCheckingUpdate(false);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+              <span>{checkingUpdate ? "检查中..." : "检查新版本"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => useLogStore.getState().setLogDrawerOpen(true)}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <ScrollText className="h-3.5 w-3.5 text-slate-500" />
+              <span>运行日志</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportSanitizedConfig()}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Download className="h-3.5 w-3.5 text-blue-600" />
+              <span>脱敏配置</span>
+            </button>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+
+        {updateInfo && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 ${
+              updateInfo.hasUpdate
+                ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                : "border-slate-200 bg-slate-50 text-slate-700"
+            }`}
+          >
+            <div>
+              <span className="font-semibold">
+                {updateInfo.hasUpdate
+                  ? `🎉 检测到新版本 v${updateInfo.latestVersion}（当前 v${updateInfo.currentVersion}）`
+                  : `✅ 当前 v${updateInfo.currentVersion} 已是最新正式版本`}
+              </span>
+              {updateInfo.publishedAt && (
+                <span className="ml-2 text-[11px] opacity-75">
+                  发布于 {updateInfo.publishedAt.slice(0, 10)}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {updateInfo.downloadUrl && updateInfo.hasUpdate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void api.openExternalUrl(updateInfo.downloadUrl!).catch(() => {});
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>下载新版 EXE</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  void api.openExternalUrl(updateInfo.releaseUrl).catch(() => {});
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <span>更新说明</span>
+                <ExternalLink className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldCheck className="h-3.5 w-3.5 text-blue-600" />
+            <span>
+              Copyright © 2026 FWPT.CN (wmsir) · 个人非商用免费（PolyForm Noncommercial 1.0.0）· 企业/商业授权联系{" "}
+              <code className="font-mono text-slate-700">admin@fwpt.cn</code>
+            </span>
+          </span>
           <button
             type="button"
-            onClick={() => useLogStore.getState().setLogDrawerOpen(true)}
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            onClick={() => {
+              void api.openExternalUrl("https://fwpt.cn").catch(() => {});
+            }}
+            className="inline-flex items-center gap-1 font-medium text-blue-600 hover:underline"
           >
-            <ScrollText className="h-3.5 w-3.5 text-slate-500" />
-            <span>查看运行日志</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleExportSanitizedConfig()}
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <Download className="h-3.5 w-3.5 text-blue-600" />
-            <span>复制脱敏配置 JSON</span>
+            <span>访问 fwpt.cn 官网</span>
+            <ExternalLink className="h-3 w-3" />
           </button>
         </div>
       </div>
+
+      {/* 外观护眼底色与界面字号缩放 */}
+      <section className="lw-card p-5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+            <Palette className="h-4 w-4 text-emerald-600" />
+            <span>外观护眼底色与字号舒适度</span>
+          </div>
+          <span className="text-[11px] text-slate-400">即时生效，自动本地记忆</span>
+        </div>
+
+        <div className="mt-3.5 grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <div className="mb-2 font-medium text-slate-700">护眼画布主题</div>
+            <div className="grid grid-cols-3 gap-2">
+              {THEME_OPTIONS.map((t) => {
+                const active = appearance.theme === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      const next = { ...appearance, theme: t.id };
+                      setAppearance(next);
+                      saveAppearancePrefs(next);
+                      toast.success(`已切换为「${t.label}」`);
+                    }}
+                    className={`rounded-xl border p-2.5 text-left transition ${
+                      active
+                        ? "border-blue-500 bg-blue-50/40 ring-1 ring-blue-300"
+                        : "border-slate-200 bg-white hover:bg-slate-50"
+                    }`}
+                  >
+                    <span
+                      className="mb-1.5 block h-5 w-full rounded-lg border"
+                      style={{ backgroundColor: t.swatch, borderColor: t.border }}
+                    />
+                    <div className="font-semibold text-slate-800">{t.label}</div>
+                    <div className="mt-0.5 text-[10px] text-slate-400">{t.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-2 font-medium text-slate-700">全局字号缩放（适配 2K/4K 高分屏）</div>
+            <div className="grid grid-cols-3 gap-2">
+              {FONT_SCALE_OPTIONS.map((f) => {
+                const active = appearance.fontScale === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => {
+                      const next = { ...appearance, fontScale: f.id };
+                      setAppearance(next);
+                      saveAppearancePrefs(next);
+                      toast.success(`已切换字号为「${f.label} (${f.pct})」`);
+                    }}
+                    className={`rounded-xl border p-3 text-center transition ${
+                      active
+                        ? "border-blue-500 bg-blue-600 font-semibold text-white shadow-2xs"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    <div className="text-xs">{f.label}</div>
+                    <div
+                      className={`mt-1 font-mono text-[11px] ${
+                        active ? "text-blue-100" : "text-slate-400"
+                      }`}
+                    >
+                      {f.pct}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <OnboardingWizardModal open={wizardOpen} onClose={() => setWizardOpen(false)} />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>

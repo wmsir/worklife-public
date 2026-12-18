@@ -23,6 +23,7 @@ pub const PLUGIN_INSURANCE_POLICY: &str = "builtin.pack.insurance_policy";
 pub const PLUGIN_TENCENT_DOCS: &str = "builtin.pack.tencent_docs";
 pub const PLUGIN_WECHAT_NOTIFY: &str = "builtin.pack.wechat";
 pub const PLUGIN_DEVTOOLS: &str = "builtin.pack.devtools";
+pub const PLUGIN_CONNECTORS: &str = "builtin.pack.connectors";
 
 pub const WORKSPACE_PERSONAL_ID: &str = "personal";
 pub const WORKSPACE_GENERIC_ID: &str = "generic-work";
@@ -148,6 +149,12 @@ pub struct InstalledExternalPack {
     pub file_path: String,
     pub valid: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub entry: Option<String>,
 }
 
 static WORKSPACE_CACHE: OnceLock<RwLock<Option<WorkspaceRegistryState>>> = OnceLock::new();
@@ -167,6 +174,7 @@ pub fn all_builtin_plugins() -> Vec<String> {
         PLUGIN_WORK_LEDGER.to_string(),
         PLUGIN_WORK_WEEKLY.to_string(),
         PLUGIN_DEVTOOLS.to_string(),
+        PLUGIN_CONNECTORS.to_string(),
         PLUGIN_DEVOPS.to_string(),
         PLUGIN_ATTENDANCE.to_string(),
         PLUGIN_INSURANCE_POLICY.to_string(),
@@ -180,6 +188,7 @@ pub fn generic_work_plugins() -> Vec<String> {
         PLUGIN_WORK_LEDGER.to_string(),
         PLUGIN_WORK_WEEKLY.to_string(),
         PLUGIN_DEVTOOLS.to_string(),
+        PLUGIN_CONNECTORS.to_string(),
     ]
 }
 
@@ -207,7 +216,7 @@ fn sanitize_profile_id(raw: &str) -> String {
 pub fn default_workspace_registry() -> WorkspaceRegistryState {
     let now = now_iso();
     WorkspaceRegistryState {
-        schema_version: 2,
+        schema_version: 3,
         active_workspace_id: WORKSPACE_ENTERPRISE_ID.to_string(),
         profiles: vec![
             WorkspaceProfile {
@@ -288,8 +297,9 @@ pub fn external_plugins_dir(root: &Path) -> PathBuf {
 
 fn normalize_registry(state: &mut WorkspaceRegistryState) {
     let needs_v2_devtools_migration = state.schema_version < 2;
-    if state.schema_version < 2 {
-        state.schema_version = 2;
+    let needs_v3_connectors_migration = state.schema_version < 3;
+    if state.schema_version < 3 {
+        state.schema_version = 3;
     }
     if state.profiles.is_empty() {
         *state = default_workspace_registry();
@@ -298,12 +308,19 @@ fn normalize_registry(state: &mut WorkspaceRegistryState) {
     for p in &mut state.profiles {
         if p.mode == "personal" {
             p.enabled_plugins.clear();
-        } else if needs_v2_devtools_migration
-            && !p.enabled_plugins.iter().any(|id| id == PLUGIN_DEVTOOLS)
-            && (p.enabled_plugins.iter().any(|id| id == PLUGIN_WORK_LEDGER)
-                || p.enabled_plugins.iter().any(|id| id == PLUGIN_DEVOPS))
-        {
-            p.enabled_plugins.push(PLUGIN_DEVTOOLS.to_string());
+        } else {
+            if needs_v2_devtools_migration
+                && !p.enabled_plugins.iter().any(|id| id == PLUGIN_DEVTOOLS)
+                && (p.enabled_plugins.iter().any(|id| id == PLUGIN_WORK_LEDGER)
+                    || p.enabled_plugins.iter().any(|id| id == PLUGIN_DEVOPS))
+            {
+                p.enabled_plugins.push(PLUGIN_DEVTOOLS.to_string());
+            }
+            if needs_v3_connectors_migration
+                && !p.enabled_plugins.iter().any(|id| id == PLUGIN_CONNECTORS)
+            {
+                p.enabled_plugins.push(PLUGIN_CONNECTORS.to_string());
+            }
         }
         p.rd_ratio_target = p.rd_ratio_target.clamp(0.1, 0.9);
         if p.work_start_time.trim().is_empty() {
@@ -617,8 +634,12 @@ pub fn scan_external_plugins_from_root(root: &Path) -> Vec<InstalledExternalPack
                 .and_then(|s| s.to_str())
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            if fname.ends_with(".lwpack.json") || fname.ends_with(".json") {
+            if fname.ends_with(".lwpack.json") {
                 out.push(parse_external_pack_file(&path, "company-pack"));
+            } else if fname.ends_with(".xyplugin.json") {
+                out.push(parse_external_pack_file(&path, "xyplugin"));
+            } else if fname.ends_with(".lwplugin.json") || fname.ends_with(".json") {
+                out.push(parse_external_pack_file(&path, "external-plugin"));
             }
         } else if path.is_dir() {
             let manifest = path.join("manifest.json");
@@ -650,6 +671,9 @@ fn parse_external_pack_file(path: &Path, default_type: &str) -> InstalledExterna
                 file_path: fp,
                 valid: false,
                 error: Some(format!("读取失败: {e}")),
+                url: None,
+                command: None,
+                entry: None,
             };
         }
     };
@@ -665,6 +689,9 @@ fn parse_external_pack_file(path: &Path, default_type: &str) -> InstalledExterna
                 file_path: fp,
                 valid: false,
                 error: Some(format!("JSON 解析失败: {e}")),
+                url: None,
+                command: None,
+                entry: None,
             };
         }
     };
@@ -697,6 +724,21 @@ fn parse_external_pack_file(path: &Path, default_type: &str) -> InstalledExterna
         .and_then(|v| v.as_str())
         .unwrap_or(default_type)
         .to_string();
+    let url = val
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let command = val
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let entry = val
+        .get("entry")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     InstalledExternalPack {
         id,
@@ -707,6 +749,9 @@ fn parse_external_pack_file(path: &Path, default_type: &str) -> InstalledExterna
         file_path: fp,
         valid: true,
         error: None,
+        url,
+        command,
+        entry,
     }
 }
 

@@ -9,7 +9,7 @@ interface Props {
 const SHORTCUTS = [
   { keys: "Alt + N", desc: "全局快速记录待办（随时呼出）" },
   { keys: "Alt + S", desc: "打开 / 关闭全局随手草稿板（本地自动保存）" },
-  { keys: "Ctrl + K", desc: "打开全局命令面板 / 快速跳转 / 搜任务与分支" },
+  { keys: "Ctrl + K", desc: "全局命令面板：秒开番茄专注 / 身心修整 / 通用连接器 / 工作空间" },
   { keys: "Ctrl + S", desc: "在「需求描述.md」编辑页快速保存" },
   { keys: "?", desc: "打开 / 关闭本快捷键与语法速查面板" },
   { keys: "Esc", desc: "关闭当前弹窗或抽屉" },

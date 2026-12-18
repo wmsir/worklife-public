@@ -15,6 +15,7 @@ import {
   Fingerprint,
   Flame,
   Heart,
+  HeartPulse,
   Hourglass,
   ListTodo,
   Plus,
@@ -341,18 +342,20 @@ export function TodayPage() {
         ...(activeItems.length > 0
           ? activeItems.map((t) => `- ${t.time ? `[${t.time}] ` : ""}${t.title}`)
           : ["- 今日待办已全部清空 🎉"]),
-        "",
-        "### 📌 在研任务进度",
-        ...(activeTasks.length > 0
-          ? activeTasks.map(
-              (tk) => {
-                const pct = getTaskProgress(tk);
-                return `- **${tk.code}** ${tk.name || ""} [${tk.status}${pct > 0 ? ` · ${pct}%` : ""}]${
-                  tk.releaseDate ? ` · 发版 ${tk.releaseDate}` : ""
-                }`;
-              },
-            )
-          : ["- 暂无进行中台账任务"]),
+        ...(personalMode
+          ? []
+          : [
+              "",
+              "### 📌 进行中项目/任务进度",
+              ...(activeTasks.length > 0
+                ? activeTasks.map((tk) => {
+                    const pct = getTaskProgress(tk);
+                    return `- **${tk.code}** ${tk.name || ""} [${tk.status}${pct > 0 ? ` · ${pct}%` : ""}]${
+                      tk.releaseDate ? ` · 计划节点 ${tk.releaseDate}` : ""
+                    }`;
+                  })
+                : ["- 暂无进行中台账任务"]),
+            ]),
         "",
         "### 📆 明日计划",
         ...(tomorrowTodos.length > 0
@@ -371,17 +374,15 @@ export function TodayPage() {
       ...(activeItems.length > 0
         ? activeItems.map((t, i) => `  ${i + 1}. ${t.time ? `[${t.time}] ` : ""}${t.title}`)
         : ["  - 今日待办已清零"]),
-      ...(activeTasks.length > 0
+      ...(!personalMode && activeTasks.length > 0
         ? [
-            `三、进行中研发任务（${activeTasks.length} 项）`,
-            ...activeTasks.map(
-              (tk, i) => {
-                const pct = getTaskProgress(tk);
-                return `  ${i + 1}. [${tk.code}] ${tk.name || ""} (${tk.status}${pct > 0 ? ` ${pct}%` : ""}${
-                  tk.releaseDate ? `, 发版 ${tk.releaseDate}` : ""
-                })`;
-              },
-            ),
+            `三、进行中项目任务（${activeTasks.length} 项）`,
+            ...activeTasks.map((tk, i) => {
+              const pct = getTaskProgress(tk);
+              return `  ${i + 1}. [${tk.code}] ${tk.name || ""} (${tk.status}${pct > 0 ? ` ${pct}%` : ""}${
+                tk.releaseDate ? `, 节点 ${tk.releaseDate}` : ""
+              })`;
+            }),
           ]
         : []),
       `四、明日计划（${tomorrowTodos.length} 项）`,
@@ -545,11 +546,19 @@ export function TodayPage() {
               type="button"
               onClick={openStandupModal}
               className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
-              title="一键汇总今日已完成/待办/任务生成站会或日终简报"
+              title="一键汇总今日已完成/待推进事项生成简洁汇报"
             >
               <ClipboardList className="h-3.5 w-3.5 shrink-0 text-violet-600" aria-hidden="true" />
-              <span>站会日报</span>
+              <span>{personalMode ? "今日简报" : "工作日报"}</span>
             </button>
+            <Link
+              to="/life/self-care"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-teal-200 bg-teal-50/70 px-2.5 py-2 text-xs font-medium text-teal-700 transition-colors hover:bg-teal-100"
+              title="呼吸减压、饮水打卡、护眼拉伸与周期保养"
+            >
+              <HeartPulse className="h-3.5 w-3.5 shrink-0 text-teal-600" aria-hidden="true" />
+              <span>身心修整</span>
+            </Link>
             <button
               type="button"
               onClick={() => {

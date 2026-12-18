@@ -1,8 +1,8 @@
 [package]
 name = "app"
-version = "0.5.0"
-description = "LifeWork 工作与生活管理桌面软件"
-authors = ["meng"]
+version = "0.6.0"
+description = "LifeWork Studio 跨行业插拔式工作与生活管理桌面工作台"
+authors = ["FWPT.CN (wmsir)"]
 license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/wmsir/worklife-public"
 edition = "2024"

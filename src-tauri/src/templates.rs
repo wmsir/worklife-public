@@ -185,6 +185,75 @@ pub fn seed_templates() -> Vec<Template> {
             ],
         },
         Template {
+            id: "work-general-project".to_string(),
+            name: "通用职场-项目立项与交付排期".to_string(),
+            kind: "work".to_string(),
+            description: "全行业通用项目交付节奏（立项、执行、验收、结项，自动跳过法定节假日）".to_string(),
+            workdays_only: true,
+            steps: vec![
+                TemplateStep { title: "需求沟通与目标对齐".into(), offset_days: 0, duration_days: 1, time: None },
+                TemplateStep { title: "方案撰写与内部评审".into(), offset_days: 1, duration_days: 2, time: None },
+                TemplateStep { title: "核心任务推进与执行".into(), offset_days: 3, duration_days: 4, time: None },
+                TemplateStep { title: "阶段检查与质量核验".into(), offset_days: 7, duration_days: 1, time: None },
+                TemplateStep { title: "成果验收与结项复盘归档".into(), offset_days: 8, duration_days: 1, time: None },
+            ],
+        },
+        Template {
+            id: "work-marketing-event".to_string(),
+            name: "运营/市场-活动策划与上线排期".to_string(),
+            kind: "work".to_string(),
+            description: "适用于电商、品牌、运营与市场团队的专题活动全链路节点".to_string(),
+            workdays_only: true,
+            steps: vec![
+                TemplateStep { title: "活动主题策划与预算确认".into(), offset_days: 0, duration_days: 1, time: None },
+                TemplateStep { title: "视觉设计、文案与物料准备".into(), offset_days: 1, duration_days: 3, time: None },
+                TemplateStep { title: "渠道配置与上线前走查".into(), offset_days: 4, duration_days: 1, time: None },
+                TemplateStep { title: "活动正式发布与现场盯盘".into(), offset_days: 5, duration_days: 1, time: Some("09:30".into()) },
+                TemplateStep { title: "转化数据复盘与经验沉淀".into(), offset_days: 7, duration_days: 1, time: None },
+            ],
+        },
+        Template {
+            id: "work-finance-closing".to_string(),
+            name: "财务/行政-月度结账与报税排期".to_string(),
+            kind: "work".to_string(),
+            description: "月度发票收集、银行对账、报表编制与税务申报标准节点".to_string(),
+            workdays_only: true,
+            steps: vec![
+                TemplateStep { title: "收集报销单据与进销项发票".into(), offset_days: 0, duration_days: 2, time: None },
+                TemplateStep { title: "核对银行流水与往来款项".into(), offset_days: 2, duration_days: 2, time: None },
+                TemplateStep { title: "编制月度财务报表与审批".into(), offset_days: 4, duration_days: 1, time: None },
+                TemplateStep { title: "完成税务申报与凭证装订归档".into(), offset_days: 5, duration_days: 1, time: None },
+            ],
+        },
+        Template {
+            id: "work-content-creation".to_string(),
+            name: "自媒体/设计-内容创作与发布".to_string(),
+            kind: "work".to_string(),
+            description: "面向独立创作者、设计师与内容团队的选题到复盘流水线".to_string(),
+            workdays_only: false,
+            steps: vec![
+                TemplateStep { title: "选题调研与大纲构思".into(), offset_days: 0, duration_days: 1, time: None },
+                TemplateStep { title: "初稿撰写 / 视觉与视频制作".into(), offset_days: 1, duration_days: 2, time: None },
+                TemplateStep { title: "精修校对与封面标题打磨".into(), offset_days: 3, duration_days: 1, time: None },
+                TemplateStep { title: "多平台定时发布与评论互动".into(), offset_days: 4, duration_days: 1, time: Some("18:00".into()) },
+                TemplateStep { title: "传播数据复盘与素材归档".into(), offset_days: 6, duration_days: 1, time: None },
+            ],
+        },
+        Template {
+            id: "work-sales-bid".to_string(),
+            name: "销售/商务-客户方案与投标跟进".to_string(),
+            kind: "work".to_string(),
+            description: "大客户商机推进、标书制作、方案呈报到签约回款全周期".to_string(),
+            workdays_only: true,
+            steps: vec![
+                TemplateStep { title: "客户需求调研与关键人确认".into(), offset_days: 0, duration_days: 1, time: None },
+                TemplateStep { title: "定制解决方案与报价核算".into(), offset_days: 1, duration_days: 2, time: None },
+                TemplateStep { title: "法务/商务条款审核与盖章".into(), offset_days: 3, duration_days: 1, time: None },
+                TemplateStep { title: "正式方案宣讲 / 投标递交".into(), offset_days: 4, duration_days: 1, time: Some("10:00".into()) },
+                TemplateStep { title: "合同签署与首款回款跟进".into(), offset_days: 6, duration_days: 1, time: None },
+            ],
+        },
+        Template {
             id: "life-daily".to_string(),
             name: "生活-每日例行".to_string(),
             kind: "life".to_string(),
@@ -366,6 +435,23 @@ pub fn apply_template(
 ) -> Result<ApplyTemplateResult, String> {
     let root = data_root_dir(&app)?;
     apply_template_in_root(&root, input)
+}
+
+#[tauri::command]
+pub fn seed_missing_builtin_templates(app: AppHandle) -> Result<Vec<Template>, String> {
+    let root = data_root_dir(&app)?;
+    let mut list = load_templates_from_root(&root)?;
+    let mut added = false;
+    for tpl in seed_templates() {
+        if !list.iter().any(|existing| existing.id == tpl.id) {
+            list.push(tpl);
+            added = true;
+        }
+    }
+    if added {
+        atomic_write_json(&templates_path(&root), &list)?;
+    }
+    Ok(list)
 }
 
 #[cfg(test)]

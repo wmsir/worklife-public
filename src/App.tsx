@@ -1,10 +1,11 @@
-import { Suspense, lazy, useEffect, useRef } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import { ConfirmDialogHost } from "./components/ConfirmDialog";
 import { BreakLockOverlay } from "./components/BreakLockOverlay";
 import { Layout } from "./components/Layout";
+import { ONBOARDING_DONE_KEY, OnboardingWizardModal } from "./components/OnboardingWizardModal";
 import {
   api,
   onAttendanceMissAlert,
@@ -32,6 +33,9 @@ const BackupPage = lazy(() =>
 );
 const CalendarPage = lazy(() =>
   import("./pages/CalendarPage").then((m) => ({ default: m.CalendarPage })),
+);
+const ConnectorsPage = lazy(() =>
+  import("./pages/ConnectorsPage").then((m) => ({ default: m.ConnectorsPage })),
 );
 const FocusPage = lazy(() =>
   import("./pages/FocusPage").then((m) => ({ default: m.FocusPage })),
@@ -130,6 +134,8 @@ export default function App() {
     bootstrap,
     initialized,
     settings,
+    todos,
+    tasks,
     activeWorkspace,
     setUser,
     setWorkspaceState,
@@ -139,12 +145,21 @@ export default function App() {
       bootstrap: s.bootstrap,
       initialized: s.initialized,
       settings: s.settings,
+      todos: s.todos,
+      tasks: s.tasks,
       activeWorkspace: s.activeWorkspace,
       setUser: s.setUser,
       setWorkspaceState: s.setWorkspaceState,
       refreshBackupConfig: s.refreshBackupConfig,
     })),
   );
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
+    try {
+      return Boolean(window.localStorage.getItem(ONBOARDING_DONE_KEY));
+    } catch {
+      return true;
+    }
+  });
   const checkedStartupAuth = useRef(false);
 
   useEffect(() => {
@@ -380,6 +395,7 @@ export default function App() {
             <Route path="life/journal" element={<LifeJournalPage />} />
             <Route path="life/finance" element={<LifeFinancePage />} />
             <Route path="backup" element={<BackupPage />} />
+            <Route path="connectors" element={<ConnectorsPage />} />
             <Route path="tencent-docs" element={<TencentDocsPage />} />
             <Route path="api-config" element={<ApiConfigPage />} />
             <Route path="workspaces" element={<WorkspacesPage />} />
@@ -390,6 +406,16 @@ export default function App() {
       </Suspense>
       <ConfirmDialogHost />
       <BreakLockOverlay />
+      <OnboardingWizardModal
+        open={
+          initialized &&
+          !onboardingDismissed &&
+          !(settings?.cookies?.length) &&
+          todos.length === 0 &&
+          tasks.length === 0
+        }
+        onClose={() => setOnboardingDismissed(true)}
+      />
     </>
   );
 }

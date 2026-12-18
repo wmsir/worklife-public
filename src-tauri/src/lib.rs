@@ -1,6 +1,7 @@
 mod attendance;
 mod backup;
 mod break_lock;
+mod connectors;
 mod focus_timeline;
 mod keep_alive;
 mod life;
@@ -269,6 +270,7 @@ pub fn run() {
             templates::delete_template,
             templates::preview_template,
             templates::apply_template,
+            templates::seed_missing_builtin_templates,
             tasks::tasks_sync,
             tasks::tasks_list,
             tasks::task_create,
@@ -408,6 +410,15 @@ pub fn run() {
             self_care::upsert_maintenance_item,
             self_care::complete_maintenance_item,
             self_care::delete_maintenance_item,
+            connectors::list_connectors,
+            connectors::upsert_connector,
+            connectors::delete_connector,
+            connectors::execute_connector,
+            connectors::scaffold_sample_external_plugins,
+            connectors::run_external_plugin_script,
+            connectors::launch_external_plugin_web,
+            connectors::read_external_pack_content,
+            connectors::check_latest_release,
         ])
         .run(tauri::generate_context!())
         .expect("error while building LifeWork application");

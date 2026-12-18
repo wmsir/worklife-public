@@ -21,6 +21,7 @@ import {
   Layers,
   NotebookPen,
   Play,
+  Plug,
   Plus,
   RefreshCw,
   Search,
@@ -38,6 +39,7 @@ import {
   getPluginForPath,
   isPluginEnabled,
   PLUGIN_ATTENDANCE,
+  PLUGIN_CONNECTORS,
   PLUGIN_TENCENT_DOCS,
   PLUGIN_WORK_WEEKLY,
 } from "../core/pluginRegistry";
@@ -178,6 +180,22 @@ export function CommandPaletteModal({
           toast.success("已开启 25 分钟深度专注 🍅");
         },
       },
+      ...(isPluginEnabled(activeWorkspace, PLUGIN_CONNECTORS)
+        ? [
+            {
+              id: "act-connectors",
+              group: "快捷操作",
+              title: "跨公司通用连接器（飞书/钉钉/GitLab/GitHub/Jira/ERP）",
+              subtitle: "零代码 HTTP + JSONPath 提取转待办，支持一键推送今日工作日报",
+              keywords: "connector webhook feishu dingtalk gitlab github jira erp 连接器 飞书 钉钉",
+              icon: Plug,
+              action: () => {
+                onClose();
+                navigate("/connectors");
+              },
+            },
+          ]
+        : []),
       {
         id: "act-workspaces",
         group: "快捷操作",
@@ -310,6 +328,7 @@ export function CommandPaletteModal({
       { id: "pg-todos", path: "/todos", group: "页面跳转", title: "全部待办 / 收集箱 / 看板", keywords: "todos kanban inbox 待办 看板", icon: CheckSquare, action: () => { onClose(); navigate("/todos"); } },
       { id: "pg-templates", path: "/templates", group: "页面跳转", title: "排期模板管理", keywords: "templates paiqi 排期 模板", icon: CalendarClock, action: () => { onClose(); navigate("/templates"); } },
       { id: "pg-workspaces", path: "/workspaces", group: "页面跳转", title: "工作空间与插件中心", keywords: "workspace plugin company 工作空间 插件 档案", icon: Layers, action: () => { onClose(); navigate("/workspaces"); } },
+      { id: "pg-connectors", path: "/connectors", group: "页面跳转", title: "跨公司通用连接器", keywords: "connector webhook feishu dingtalk jira gitlab github 连接器", icon: Plug, action: () => { onClose(); navigate("/connectors"); } },
       { id: "pg-work-ov", path: "/work/overview", group: "页面跳转", title: "工作区概览", keywords: "work overview 工作", icon: Briefcase, action: () => { onClose(); navigate("/work/overview"); } },
       { id: "pg-work-att", path: "/work/attendance", group: "页面跳转", title: "考勤打卡与忘打卡提醒", keywords: "work attendance kaoqin daka 考勤 打卡 补卡", icon: Fingerprint, action: () => { onClose(); navigate("/work/attendance"); } },
       { id: "pg-work-rep", path: "/work/report", group: "页面跳转", title: "工时填报与检查", keywords: "work report gongshi 工时 填报 检查", icon: Briefcase, action: () => { onClose(); navigate("/work/report"); } },

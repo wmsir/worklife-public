@@ -30,6 +30,7 @@ import {
   NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
+  Plug,
   Plus,
   RefreshCw,
   Search,
@@ -50,6 +51,7 @@ import {
   isPersonalOnlyMode,
   isPluginEnabled,
   PLUGIN_ATTENDANCE,
+  PLUGIN_CONNECTORS,
   PLUGIN_DEVOPS,
   PLUGIN_TENCENT_DOCS,
   PLUGIN_WORK_LEDGER,
@@ -137,6 +139,7 @@ export function Layout() {
   const attendanceEnabled = isPluginEnabled(activeWorkspace, PLUGIN_ATTENDANCE);
   const ledgerEnabled = isPluginEnabled(activeWorkspace, PLUGIN_WORK_LEDGER);
   const tencentDocsEnabled = isPluginEnabled(activeWorkspace, PLUGIN_TENCENT_DOCS);
+  const connectorsEnabled = isPluginEnabled(activeWorkspace, PLUGIN_CONNECTORS);
   const visibleWorkNav = useMemo(
     () => getVisibleWorkNavItems(activeWorkspace),
     [activeWorkspace],
@@ -473,6 +476,7 @@ export function Layout() {
     if (p === "/templates") return ["工作区", "排期模板"];
     if (p === "/tools") return ["工作区", "常用百宝箱"];
     if (p === "/backup") return ["系统", "网盘备份"];
+    if (p === "/connectors") return ["系统", "跨公司通用连接器"];
     if (p === "/tencent-docs") return ["系统", "腾讯文档自动填报"];
     if (p === "/api-config") return ["系统", "接口配置与参数规则"];
     if (p === "/workspaces") return ["系统", "工作空间与插件中心"];
@@ -555,9 +559,9 @@ export function Layout() {
   ).length;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#f5f7fa] text-slate-900">
+    <div className="lw-shell-canvas flex h-screen w-screen overflow-hidden text-slate-900">
       {/* 1. 最左侧图标栏 (56px) */}
-      <aside className="flex w-14 shrink-0 flex-col items-center justify-between border-r border-slate-200/90 bg-white py-3">
+      <aside className="lw-topbar-surface flex w-14 shrink-0 flex-col items-center justify-between border-r py-3">
         <div className="flex flex-col items-center gap-2">
           <Link
             to="/today"
@@ -665,6 +669,14 @@ export function Layout() {
         </div>
 
         <div className="flex flex-col items-center gap-3">
+          {connectorsEnabled && (
+            <NavIconLink
+              to="/connectors"
+              active={location.pathname === "/connectors"}
+              title="跨公司通用连接器"
+              icon={Plug}
+            />
+          )}
           <NavIconLink
             to="/workspaces"
             active={location.pathname === "/workspaces"}
@@ -685,25 +697,39 @@ export function Layout() {
             title="设置"
             icon={SettingsIcon}
           />
-          <button
-            type="button"
-            onClick={() => navigate("/settings")}
-            title={user ? `${user.realName} (${user.user.userErp || ""})` : "DevOps 未登录"}
-            className="relative flex h-8 w-8 items-center justify-center rounded-full bg-gray-100 text-gray-600 hover:bg-gray-200"
-          >
-            <UserCircle2 className="h-5 w-5" />
-            <span
-              className={`absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full border-2 border-white ${
-                user ? "bg-emerald-500" : "bg-gray-400"
-              }`}
-            />
-          </button>
+          {devopsEnabled ? (
+            <button
+              type="button"
+              onClick={() => navigate("/settings")}
+              title={user ? `${user.realName} (${user.user.userErp || ""})` : "DevOps 未登录"}
+              className="relative flex h-8 w-8 items-center justify-center rounded-full bg-gray-100 text-gray-600 hover:bg-gray-200"
+            >
+              <UserCircle2 className="h-5 w-5" />
+              <span
+                className={`absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full border-2 border-white ${
+                  user ? "bg-emerald-500" : "bg-gray-400"
+                }`}
+              />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => navigate("/workspaces")}
+              title={`当前空间：${activeWorkspace?.name || "个人模式"}（点击切换工作空间）`}
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 hover:bg-slate-100"
+            >
+              <span
+                className="h-3 w-3 rounded-full"
+                style={{ backgroundColor: activeWorkspace?.color || "#2563eb" }}
+              />
+            </button>
+          )}
         </div>
       </aside>
 
       {/* 2. 项目侧栏 (响应式可折叠) */}
       {sidebarOpen && (
-        <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200/90 bg-[#fafbfc] xl:w-60">
+        <aside className="lw-sidebar-surface flex w-56 shrink-0 flex-col border-r xl:w-60">
         {/* 当前工作空间快捷切换器 */}
         {activeWorkspace && (
           <div className="relative px-3 pt-3">
@@ -866,6 +892,14 @@ export function Layout() {
               active={location.pathname === "/tencent-docs"}
               icon={FileUp}
               label="腾讯文档"
+            />
+          )}
+          {connectorsEnabled && (
+            <SidebarLink
+              to="/connectors"
+              active={location.pathname === "/connectors"}
+              icon={Plug}
+              label="通用连接器"
             />
           )}
           <SidebarLink
@@ -1313,7 +1347,7 @@ export function Layout() {
       {/* 右侧主区 + 底部日志抽屉 (@container 自适应容器查询) */}
       <div className="@container flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* 顶栏 */}
-        <header className="relative z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-slate-200/90 bg-white/95 px-4 backdrop-blur-xs">
+        <header className="lw-topbar-surface relative z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b px-4 backdrop-blur-xs">
           <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
             <button
               type="button"
@@ -1428,7 +1462,7 @@ export function Layout() {
               onFocus={() => setSearchFocused(true)}
               onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
               onChange={(e) => setSearchText(e.target.value)}
-              placeholder="搜索任务/待办/片段…"
+              placeholder={ledgerEnabled ? "搜索任务/待办/片段…" : "搜索待办/便签/项目…"}
               className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
             />
             {searchFocused && searchText.trim() && (

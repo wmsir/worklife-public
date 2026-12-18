@@ -6,6 +6,7 @@ import {
   Play,
   Plus,
   Save,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -30,11 +31,12 @@ function emptyTemplate(): Template {
 }
 
 export function TemplatesPage() {
-  const { templates, upsertTemplate, deleteTemplate } = useAppStore(
+  const { templates, upsertTemplate, deleteTemplate, refreshAll } = useAppStore(
     useShallow((s) => ({
       templates: s.templates,
       upsertTemplate: s.upsertTemplate,
       deleteTemplate: s.deleteTemplate,
+      refreshAll: s.refreshAll,
     })),
   );
   const [selectedId, setSelectedId] = useState<string>("");
@@ -216,22 +218,47 @@ export function TemplatesPage() {
     <div className="mx-auto grid max-w-6xl grid-cols-1 gap-5 lg:grid-cols-12">
       {/* 左侧列表 */}
       <div className="rounded-xl border border-gray-200 bg-white p-4 lg:col-span-4">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-semibold text-gray-900">
             <CalendarClock className="h-4 w-4 text-blue-600" />
             <span>排期模板 ({templates.length})</span>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedId("");
-              setDraft(emptyTemplate());
-            }}
-            className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>新建</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const before = templates.length;
+                  const next = await api.seedMissingBuiltinTemplates();
+                  await refreshAll();
+                  const added = Math.max(0, next.length - before);
+                  toast.success(
+                    added > 0
+                      ? `已补充 ${added} 套跨行业排期模板（项目/运营/财务/创作/销售）`
+                      : "内置全行业排期模板均已齐全",
+                  );
+                } catch (err) {
+                  toast.error(`导入行业模板失败: ${err}`);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+              title="一键补充内置各行业通用排期模板，不覆盖现有自定义模板"
+            >
+              <Sparkles className="h-3 w-3" />
+              <span>行业模板</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedId("");
+                setDraft(emptyTemplate());
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>新建</span>
+            </button>
+          </div>
         </div>
 
         <div className="space-y-1.5">

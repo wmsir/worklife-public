@@ -15,12 +15,16 @@ import type {
   BackupRestoreResult,
   BackupTask,
   CnDayInfo,
+  ConnectorDefinition,
+  ConnectorExecutionResult,
+  ConnectorsStatePayload,
   Countdown,
   CreateProjectTaskInput,
   CreateTaskSqlPairInput,
   CreateTaskSqlPairResult,
   DailySummaryPayload,
   DevopsSessionExpiredEvent,
+  ExternalScriptRunResult,
   FinanceData,
   FinanceTransaction,
   FocusSession,
@@ -46,6 +50,7 @@ import type {
   ProjectKind,
   RecordTaskBranchInput,
   RecurringBill,
+  ReleaseUpdateInfo,
   SelfCareConfig,
   SelfCareOverviewPayload,
   Settings,
@@ -253,6 +258,8 @@ export const api = {
         taskCode: input.taskCode ?? null,
       },
     }),
+  seedMissingBuiltinTemplates: () =>
+    invoke<Template[]>("seed_missing_builtin_templates"),
 
   // Tasks / Offline Ledger
   tasksSync: (items: TaskSyncItem[]) => invoke<TasksSyncResult>("tasks_sync", { items }),
@@ -678,6 +685,27 @@ export const api = {
     }),
   deleteMaintenanceItem: (id: string) =>
     invoke<SelfCareOverviewPayload>("delete_maintenance_item", { id }),
+
+  // Zero-Code Cross-Company Connectors, External Plugin Runtime & Updater
+  listConnectors: () => invoke<ConnectorsStatePayload>("list_connectors"),
+  upsertConnector: (connector: ConnectorDefinition) =>
+    invoke<ConnectorsStatePayload>("upsert_connector", { connector }),
+  deleteConnector: (id: string) =>
+    invoke<ConnectorsStatePayload>("delete_connector", { id }),
+  executeConnector: (connector: ConnectorDefinition, fieldValues: Record<string, string>) =>
+    invoke<ConnectorExecutionResult>("execute_connector", { connector, fieldValues }),
+  scaffoldSampleExternalPlugins: () =>
+    invoke<string[]>("scaffold_sample_external_plugins"),
+  runExternalPluginScript: (filePath: string, inputJson?: string) =>
+    invoke<ExternalScriptRunResult>("run_external_plugin_script", {
+      filePath,
+      inputJson: inputJson ?? "{}",
+    }),
+  launchExternalPluginWeb: (filePath: string) =>
+    invoke<string>("launch_external_plugin_web", { filePath }),
+  readExternalPackContent: (filePath: string) =>
+    invoke<string>("read_external_pack_content", { filePath }),
+  checkLatestRelease: () => invoke<ReleaseUpdateInfo>("check_latest_release"),
 };
 
 export async function wtCall<T = unknown>(

@@ -981,6 +981,9 @@ export interface InstalledExternalPack {
   filePath: string;
   valid: boolean;
   error?: string | null;
+  url?: string | null;
+  command?: string | null;
+  entry?: string | null;
 }
 
 export type FocusDomain = "work" | "life" | "self_care";
@@ -1140,4 +1143,85 @@ export interface SelfCareOverviewPayload {
   maintenance: MaintenanceItem[];
   overdueMaintenanceCount: number;
   dueSoonMaintenanceCount: number;
+}
+
+export interface ConnectorField {
+  key: string;
+  label: string;
+  defaultValue: string;
+  placeholder: string;
+  secret: boolean;
+  multiline: boolean;
+}
+
+export interface ConnectorHeader {
+  key: string;
+  value: string;
+}
+
+export interface ConnectorDefinition {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | string;
+  url: string;
+  authType: "none" | "bearer" | "api_key_header" | "basic" | string;
+  authHeader: string;
+  authToken: string;
+  headers: ConnectorHeader[];
+  bodyTemplate: string;
+  responseExtractPath: string;
+  itemTitleField: string;
+  itemSubtitleField: string;
+  itemUrlField: string;
+  fields: ConnectorField[];
+  timeoutSecs: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ConnectorsStatePayload {
+  workspaceId: string;
+  connectors: ConnectorDefinition[];
+  presets: ConnectorDefinition[];
+}
+
+export interface ExtractedConnectorItem {
+  title: string;
+  subtitle: string;
+  url: string;
+  raw: unknown;
+}
+
+export interface ConnectorExecutionResult {
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  resolvedUrl: string;
+  rawBody: string;
+  prettyJson?: string | null;
+  extractedJson?: string | null;
+  extractedItems: ExtractedConnectorItem[];
+  error?: string | null;
+}
+
+export interface ExternalScriptRunResult {
+  ok: boolean;
+  exitCode: number;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  parsedJson?: unknown;
+  error?: string | null;
+}
+
+export interface ReleaseUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  downloadUrl?: string | null;
+  publishedAt: string;
+  notes: string;
 }

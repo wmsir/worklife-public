@@ -14,6 +14,7 @@ import {
   GitMerge,
   LayoutDashboard,
   MessageSquare,
+  Plug,
   Workflow,
   Zap,
   type LucideIcon,
@@ -23,6 +24,7 @@ import type { CustomWorkspaceLink, WorkspaceProfile } from "../lib/types";
 export const PLUGIN_WORK_LEDGER = "builtin.work.ledger";
 export const PLUGIN_WORK_WEEKLY = "builtin.work.weekly";
 export const PLUGIN_DEVTOOLS = "builtin.pack.devtools";
+export const PLUGIN_CONNECTORS = "builtin.pack.connectors";
 export const PLUGIN_DEVOPS = "builtin.pack.devops";
 export const PLUGIN_ATTENDANCE = "builtin.pack.attendance";
 export const PLUGIN_INSURANCE_POLICY = "builtin.pack.insurance_policy";
@@ -112,6 +114,28 @@ export const BUILTIN_PLUGINS: PluginDefinition[] = [
     slots: ["常用百宝箱研发标签页"],
     routes: [],
     workNavItems: [],
+  },
+  {
+    id: PLUGIN_CONNECTORS,
+    name: "通用跨公司 HTTP/JSONPath 连接器",
+    shortName: "通用连接器",
+    category: "integration",
+    categoryLabel: "跨行业零代码引擎",
+    description:
+      "零代码接入任意公司的飞书/钉钉/企微机器人、GitLab、GitHub、Jira 或 ERP/OA 接口，支持 {{work_report}} 日报直发与 JSONPath 提取一键转今日待办。",
+    icon: Plug,
+    badgeColor: "blue",
+    companySpecific: false,
+    slots: ["固定侧栏入口", "工作菜单入口"],
+    routes: ["/connectors"],
+    workNavItems: [
+      {
+        label: "通用连接器",
+        path: "/connectors",
+        icon: Plug,
+        pluginId: PLUGIN_CONNECTORS,
+      },
+    ],
   },
   {
     id: PLUGIN_DEVOPS,
@@ -285,6 +309,7 @@ export function getVisibleWorkNavItems(
     PLUGIN_ATTENDANCE,
     PLUGIN_WORK_LEDGER,
     PLUGIN_WORK_WEEKLY,
+    PLUGIN_CONNECTORS,
     PLUGIN_INSURANCE_POLICY,
   ];
   const byId = new Map(BUILTIN_PLUGINS.map((p) => [p.id, p]));

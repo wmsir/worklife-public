@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "LifeWork",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "identifier": "com.meng.lifework",
   "build": {
     "frontendDist": "../dist",
@@ -29,6 +29,9 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "FWPT.CN (wmsir)",
+    "copyright": "Copyright (c) 2026 FWPT.CN (wmsir)",
+    "shortDescription": "LifeWork Studio 跨行业插拔式工作与生活管理桌面工作台",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

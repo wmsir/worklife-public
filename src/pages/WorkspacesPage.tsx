@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   Briefcase,
   Building2,
@@ -13,11 +14,13 @@ import {
   Loader2,
   Package,
   Pencil,
+  Play,
   Plus,
   Plug,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Terminal,
   Trash2,
   Upload,
   X,
@@ -25,9 +28,12 @@ import {
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { confirmDialog } from "../components/ConfirmDialog";
+import { OnboardingWizardModal } from "../components/OnboardingWizardModal";
 import {
   BUILTIN_PLUGINS,
   FWPT_PRESET_LINKS,
+  PLUGIN_CONNECTORS,
+  PLUGIN_DEVTOOLS,
   PLUGIN_WORK_LEDGER,
   PLUGIN_WORK_WEEKLY,
   isPluginEnabled,
@@ -35,6 +41,7 @@ import {
 import { api } from "../lib/api";
 import type {
   CustomWorkspaceLink,
+  ExternalScriptRunResult,
   InstalledExternalPack,
   WorkspaceMode,
   WorkspaceProfile,
@@ -68,7 +75,7 @@ function ModeBadge({ mode }: { mode: WorkspaceMode }) {
 
 const MODE_PRESET_PLUGINS: Record<WorkspaceMode, string[]> = {
   personal: [],
-  generic: [PLUGIN_WORK_LEDGER, PLUGIN_WORK_WEEKLY],
+  generic: [PLUGIN_WORK_LEDGER, PLUGIN_WORK_WEEKLY, PLUGIN_DEVTOOLS, PLUGIN_CONNECTORS],
   company: BUILTIN_PLUGINS.map((p) => p.id),
 };
 
@@ -126,9 +133,15 @@ export function WorkspacesPage() {
   const [importActivate, setImportActivate] = useState(true);
   const [importing, setImporting] = useState(false);
 
-  // L3 External Plugins Directory Scanner
+  // L3 External Plugins Directory Scanner & Runtime
   const [externalPacks, setExternalPacks] = useState<InstalledExternalPack[]>([]);
   const [scanningExternal, setScanningExternal] = useState(false);
+  const [runningPackPath, setRunningPackPath] = useState<string | null>(null);
+  const [scriptResult, setScriptResult] = useState<{
+    name: string;
+    res: ExternalScriptRunResult;
+  } | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   const loadExternalPacks = useCallback(async () => {
     setScanningExternal(true);
@@ -391,11 +404,53 @@ export function WorkspacesPage() {
 
   const handleImportFromExternalPack = async (pack: InstalledExternalPack) => {
     try {
-      const raw = await api.readTextFile(pack.filePath);
+      const raw = await api.readExternalPackContent(pack.filePath);
       await importCompanyPack(raw, true);
       toast.success(`已加载并启用本地配置包「${pack.name}」`);
     } catch (e) {
       toast.error(`加载本地配置包失败: ${String(e)}`);
+    }
+  };
+
+  const handleScaffoldSamplePlugins = async () => {
+    try {
+      const files = await api.scaffoldSampleExternalPlugins();
+      await loadExternalPacks();
+      toast.success(`已生成 ${files.length} 个示例插件（.lwplugin.json 与 .xyplugin.json）`);
+    } catch (e) {
+      toast.error(`生成示例失败: ${String(e)}`);
+    }
+  };
+
+  const handleRunExternalScript = async (pack: InstalledExternalPack) => {
+    const ok = await confirmDialog({
+      title: `运行本地脚本插件「${pack.name}」？`,
+      description: `将在本地执行清单配置的命令：${pack.command || "(未配置)"}。请确保该插件来源可信。`,
+      confirmText: "确认执行",
+    });
+    if (!ok) return;
+    setRunningPackPath(pack.filePath);
+    try {
+      const res = await api.runExternalPluginScript(pack.filePath, "{}");
+      setScriptResult({ name: pack.name, res });
+      if (res.ok) {
+        toast.success(`脚本「${pack.name}」执行完成（${res.durationMs}ms）`);
+      } else {
+        toast.warning(res.error || `脚本退出码 ${res.exitCode}`);
+      }
+    } catch (e) {
+      toast.error(`执行脚本插件失败: ${String(e)}`);
+    } finally {
+      setRunningPackPath(null);
+    }
+  };
+
+  const handleLaunchExternalWeb = async (pack: InstalledExternalPack) => {
+    try {
+      await api.launchExternalPluginWeb(pack.filePath);
+      toast.success(`已启动外部插件「${pack.name}」`);
+    } catch (e) {
+      toast.error(`启动失败: ${String(e)}`);
     }
   };
 
@@ -434,6 +489,21 @@ export function WorkspacesPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setWizardOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>行业场景向导</span>
+          </button>
+          <Link
+            to="/connectors"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <Plug className="h-3.5 w-3.5 text-emerald-600" />
+            <span>通用连接器</span>
+          </Link>
           <button
             type="button"
             onClick={() => openCreateProfileModal("company")}
@@ -814,10 +884,18 @@ export function WorkspacesPage() {
               <span>L3 本地插件目录（`.lifework/plugins/`）</span>
             </h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              将团队共享的 `*.lwpack.json` 公司配置包或外部扩展目录（含 `manifest.json`）放入本地插件目录，刷新即可自动发现并一键装载。
+              支持 `.lwpack.json` 公司配置包、`.lwplugin.json` 本地脚本插件（PowerShell/Python/Node JSON-RPC）与 `fwpt.cn` 兼容的 `.xyplugin.json` Web 工具清单。
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleScaffoldSamplePlugins()}
+              className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>生成示例插件</span>
+            </button>
             <button
               type="button"
               onClick={() => void loadExternalPacks()}
@@ -840,7 +918,7 @@ export function WorkspacesPage() {
 
         {externalPacks.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-200 py-6 text-center text-xs text-slate-400">
-            本地 `.lifework/plugins/` 目录暂未发现外部配置包或插件清单。
+            本地 `.lifework/plugins/` 目录暂未发现外部配置包或插件清单，可点击右上角「生成示例插件」快速体验。
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
@@ -850,7 +928,7 @@ export function WorkspacesPage() {
                 className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/50 p-3 text-xs"
               >
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                  <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-800">
                     <span className="truncate">{pack.name}</span>
                     <span className="rounded bg-slate-200/80 px-1.5 py-0.2 font-mono text-[10px] text-slate-600">
                       v{pack.version}
@@ -863,20 +941,79 @@ export function WorkspacesPage() {
                     {pack.error || pack.description || pack.filePath}
                   </div>
                 </div>
-                {pack.valid && pack.packType === "lifework-company-pack" && (
-                  <button
-                    type="button"
-                    onClick={() => void handleImportFromExternalPack(pack)}
-                    className="shrink-0 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700"
-                  >
-                    装载启用
-                  </button>
-                )}
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {pack.valid && pack.packType === "lifework-company-pack" && (
+                    <button
+                      type="button"
+                      onClick={() => void handleImportFromExternalPack(pack)}
+                      className="rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700"
+                    >
+                      装载启用
+                    </button>
+                  )}
+                  {pack.valid && pack.command && (
+                    <button
+                      type="button"
+                      disabled={runningPackPath === pack.filePath}
+                      onClick={() => void handleRunExternalScript(pack)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      {runningPackPath === pack.filePath ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Play className="h-3 w-3" />
+                      )}
+                      <span>运行脚本</span>
+                    </button>
+                  )}
+                  {pack.valid && (pack.url || pack.entry) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleLaunchExternalWeb(pack)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>启动工具</span>
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
         )}
+
+        {scriptResult && (
+          <div className="rounded-xl border border-slate-200 bg-slate-900 p-3.5 text-xs text-slate-100">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold">
+                <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+                <span>脚本输出：{scriptResult.name}</span>
+                <span
+                  className={`rounded px-1.5 py-0 text-[10px] ${
+                    scriptResult.res.ok
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : "bg-rose-500/20 text-rose-300"
+                  }`}
+                >
+                  exit {scriptResult.res.exitCode} · {scriptResult.res.durationMs}ms
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScriptResult(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                关闭
+              </button>
+            </div>
+            <pre className="max-h-56 overflow-auto font-mono text-[11px] text-emerald-300 whitespace-pre-wrap break-all">
+              {scriptResult.res.stdout || scriptResult.res.stderr || scriptResult.res.error || "(无输出)"}
+            </pre>
+          </div>
+        )}
       </section>
+
+      <OnboardingWizardModal open={wizardOpen} onClose={() => setWizardOpen(false)} />
 
       {/* 新建/编辑工作空间弹窗 */}
       {editOpen && editDraft && (

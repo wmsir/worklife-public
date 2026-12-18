@@ -3,7 +3,10 @@ import { createRoot } from "react-dom/client";
 import { HashRouter } from "react-router-dom";
 import { Toaster } from "sonner";
 import App from "./App";
+import { initAppearanceOnStartup } from "./lib/appearance";
 import "./index.css";
+
+initAppearanceOnStartup();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
