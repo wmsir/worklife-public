@@ -67,7 +67,14 @@ jobs:
           $manifest = (Resolve-Path "src-tauri\windows\app.manifest").Path
           $sep = [char]0x1f
           $env:CARGO_ENCODED_RUSTFLAGS = "-C${sep}link-arg=/MANIFEST:EMBED${sep}-C${sep}link-arg=/MANIFESTINPUT:$manifest"
-          cargo test --manifest-path src-tauri/Cargo.toml --lib
+          $out = & cargo test --manifest-path src-tauri/Cargo.toml --lib 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $summary = ($out | Select-String -Pattern "error|FAILED|panicked at" | Select-Object -First 8 | ForEach-Object { $_.ToString() }) -join " | "
+            if ($summary) { Write-Host "::error::$summary" }
+            exit $code
+          }
 
       - name: Build single-file portable LifeWork.exe
         run: npm run app:portable

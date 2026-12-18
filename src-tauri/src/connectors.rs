@@ -730,8 +730,15 @@ pub async fn execute_connector_in_root(
         return Err(format!("无效请求地址（仅支持 http:// 或 https://）：{resolved_url}"));
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(def.timeout_secs.clamp(3, 60)))
+    let is_local = resolved_url.contains("://127.0.0.1")
+        || resolved_url.contains("://localhost")
+        || resolved_url.contains("://[::1]");
+    let mut client_builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(def.timeout_secs.clamp(3, 60)));
+    if is_local {
+        client_builder = client_builder.no_proxy();
+    }
+    let client = client_builder
         .build()
         .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
 
@@ -1286,11 +1293,46 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 4096];
-            let n = sock.read(&mut buf).await.unwrap();
-            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
-            assert!(req_text.contains("POST /hook/tok-123"));
-            assert!(req_text.contains("Authorization: Bearer secret-xyz"));
+            let mut req_bytes = Vec::new();
+            let mut chunk = [0u8; 2048];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = sock.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                req_bytes.extend_from_slice(&chunk[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let hdr_str = String::from_utf8_lossy(&req_bytes[..pos]);
+                        for line in hdr_str.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if req_bytes.len() >= end + content_len {
+                        break;
+                    }
+                }
+            }
+            let req_text = String::from_utf8_lossy(&req_bytes).to_string();
+            assert!(
+                req_text.contains("POST /hook/tok-123"),
+                "unexpected request: {req_text}"
+            );
+            assert!(
+                req_text
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer secret-xyz"),
+                "missing bearer auth in request: {req_text}"
+            );
             let body = r#"{"ok":true,"items":[{"name":"客户签约跟进","status":"进行中","link":"https://fwpt.cn"}]}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1298,6 +1340,7 @@ mod tests {
                 body
             );
             sock.write_all(resp.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
         });
 
         let def = ConnectorDefinition {
