@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.6.1"
+version = "0.7.0"
 description = "LifeWork Studio 跨行业插拔式工作与生活管理桌面工作台"
 authors = ["FWPT.CN (wmsir)"]
 license = "PolyForm-Noncommercial-1.0.0"

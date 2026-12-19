@@ -1,6 +1,8 @@
 import {
+  BarChart3,
   BellRing,
   Building2,
+  Calculator,
   CheckSquare,
   ClipboardCheck,
   Code2,
@@ -12,9 +14,12 @@ import {
   FolderArchive,
   GitBranch,
   GitMerge,
+  GraduationCap,
   LayoutDashboard,
   MessageSquare,
+  Palette,
   Plug,
+  Scale,
   Workflow,
   Zap,
   type LucideIcon,
@@ -25,6 +30,11 @@ export const PLUGIN_WORK_LEDGER = "builtin.work.ledger";
 export const PLUGIN_WORK_WEEKLY = "builtin.work.weekly";
 export const PLUGIN_DEVTOOLS = "builtin.pack.devtools";
 export const PLUGIN_CONNECTORS = "builtin.pack.connectors";
+export const PLUGIN_PERSONA_ACCOUNTING = "builtin.pack.persona_accounting";
+export const PLUGIN_PERSONA_DESIGNER = "builtin.pack.persona_designer";
+export const PLUGIN_PERSONA_TEACHER = "builtin.pack.persona_teacher";
+export const PLUGIN_PERSONA_OPS = "builtin.pack.persona_ops";
+export const PLUGIN_PERSONA_HR = "builtin.pack.persona_hr";
 export const PLUGIN_DEVOPS = "builtin.pack.devops";
 export const PLUGIN_ATTENDANCE = "builtin.pack.attendance";
 export const PLUGIN_INSURANCE_POLICY = "builtin.pack.insurance_policy";
@@ -38,7 +48,7 @@ export interface PluginNavItem {
   pluginId?: string;
 }
 
-export type PluginCategory = "work-core" | "company-pack" | "integration";
+export type PluginCategory = "work-core" | "persona-pack" | "company-pack" | "integration";
 
 export interface PluginDefinition {
   id: string;
@@ -102,16 +112,91 @@ export const BUILTIN_PLUGINS: PluginDefinition[] = [
   },
   {
     id: PLUGIN_DEVTOOLS,
-    name: "开发者离线工具包（fwpt.cn 融入）",
-    shortName: "研发工具包",
-    category: "work-core",
-    categoryLabel: "通用效率插件",
+    name: "程序员 / 研发工具包（含 FWPT 71合1 + Chmod/模型生成）",
+    shortName: "程序员套件",
+    category: "persona-pack",
+    categoryLabel: "职业人群工具包",
     description:
-      "内置纯离线研发工具套件：单号 SQL 拼接、JSON 转 TS/Java/Go 实体与 CSV 互转、文本 Diff 对比、正则工作室、JWT/SHA 散列/强密码生成、Cron 未来执行预测及 CIDR/端口/HTTP 状态码速查。",
+      "面向前后端/测试/运维：含 SQL IN、DDL/JSON 转多语言实体、Diff、正则、JWT、AES-256、Cron、CIDR、Chmod 权限与代码美化。",
     icon: Code2,
     badgeColor: "violet",
     companySpecific: false,
-    slots: ["常用百宝箱研发标签页"],
+    slots: ["常用百宝箱「程序员 / 研发」人群分区"],
+    routes: [],
+    workNavItems: [],
+  },
+  {
+    id: PLUGIN_PERSONA_ACCOUNTING,
+    name: "会计 / 财务专属工具套件",
+    shortName: "会计财务套件",
+    category: "persona-pack",
+    categoryLabel: "职业人群工具包",
+    description:
+      "面向会计与出纳：增值税含税/不含税价税分离、财务人民币大写与票据批量汇总、四大准则固定资产折旧、银企往来对账差异核对、企业用工成本与年终奖避盲区筹划。",
+    icon: Calculator,
+    badgeColor: "emerald",
+    companySpecific: false,
+    slots: ["常用百宝箱「会计 / 财务」人群分区"],
+    routes: [],
+    workNavItems: [],
+  },
+  {
+    id: PLUGIN_PERSONA_DESIGNER,
+    name: "设计师 / 新媒体专属工具套件",
+    shortName: "设计师套件",
+    category: "persona-pack",
+    categoryLabel: "职业人群工具包",
+    description:
+      "面向 UI/平面/新媒体：品牌 50~900 色阶生成与 WCAG 无障碍对比度检测、黄金字阶与 300DPI 毫米/像素换算、画幅栅格计算器、SVG 压缩与毛玻璃 CSS 实验室。",
+    icon: Palette,
+    badgeColor: "pink",
+    companySpecific: false,
+    slots: ["常用百宝箱「设计师 / 新媒体」人群分区"],
+    routes: [],
+    workNavItems: [],
+  },
+  {
+    id: PLUGIN_PERSONA_TEACHER,
+    name: "老师 / 教培专属工具套件",
+    shortName: "老师教培套件",
+    category: "persona-pack",
+    categoryLabel: "职业人群工具包",
+    description:
+      "面向班主任与讲师：成绩分数段统计与排名分析、课堂不重复随机点名与均衡分组、教室智能排座与每周轮换、多维度期末评语批量生成。",
+    icon: GraduationCap,
+    badgeColor: "purple",
+    companySpecific: false,
+    slots: ["常用百宝箱「老师 / 教培」人群分区"],
+    routes: [],
+    workNavItems: [],
+  },
+  {
+    id: PLUGIN_PERSONA_OPS,
+    name: "运营 / 产品 / 商务增长套件",
+    shortName: "运营商务套件",
+    category: "persona-pack",
+    categoryLabel: "职业人群工具包",
+    description:
+      "面向运营与产品：含退货率保本 ROI 与毛利测算、A/B 测试统计显著性 p-value 检验器、多渠道 UTM 推广链接批量生成器。",
+    icon: BarChart3,
+    badgeColor: "orange",
+    companySpecific: false,
+    slots: ["常用百宝箱「运营 / 产品 / 商务」人群分区"],
+    routes: [],
+    workNavItems: [],
+  },
+  {
+    id: PLUGIN_PERSONA_HR,
+    name: "行政 / HR / 法务助手套件",
+    shortName: "行政 HR 套件",
+    category: "persona-pack",
+    categoryLabel: "职业人群工具包",
+    description:
+      "面向 HR 与行政：N / N+1 / 2N 经济补偿金与法定年假测算、劳动合同试用期上限与提前 30 日续签提醒、团队公平轮值排班表与会议成本估算。",
+    icon: Scale,
+    badgeColor: "cyan",
+    companySpecific: false,
+    slots: ["常用百宝箱「行政 / HR / 法务」人群分区"],
     routes: [],
     workNavItems: [],
   },

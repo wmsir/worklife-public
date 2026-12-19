@@ -36,6 +36,11 @@ pub const PLUGIN_TENCENT_DOCS: &str = "builtin.pack.tencent_docs";
 pub const PLUGIN_WECHAT_NOTIFY: &str = "builtin.pack.wechat";
 pub const PLUGIN_DEVTOOLS: &str = "builtin.pack.devtools";
 pub const PLUGIN_CONNECTORS: &str = "builtin.pack.connectors";
+pub const PLUGIN_PERSONA_ACCOUNTING: &str = "builtin.pack.persona_accounting";
+pub const PLUGIN_PERSONA_DESIGNER: &str = "builtin.pack.persona_designer";
+pub const PLUGIN_PERSONA_TEACHER: &str = "builtin.pack.persona_teacher";
+pub const PLUGIN_PERSONA_OPS: &str = "builtin.pack.persona_ops";
+pub const PLUGIN_PERSONA_HR: &str = "builtin.pack.persona_hr";
 
 pub const WORKSPACE_PERSONAL_ID: &str = "personal";
 pub const WORKSPACE_GENERIC_ID: &str = "generic-work";
@@ -187,8 +192,18 @@ fn update_cache(state: &WorkspaceRegistryState) {
     }
 }
 
-pub fn all_builtin_plugins() -> Vec<String> {
+pub fn persona_pack_plugins() -> Vec<String> {
     vec![
+        PLUGIN_PERSONA_ACCOUNTING.to_string(),
+        PLUGIN_PERSONA_DESIGNER.to_string(),
+        PLUGIN_PERSONA_TEACHER.to_string(),
+        PLUGIN_PERSONA_OPS.to_string(),
+        PLUGIN_PERSONA_HR.to_string(),
+    ]
+}
+
+pub fn all_builtin_plugins() -> Vec<String> {
+    let mut list = vec![
         PLUGIN_WORK_LEDGER.to_string(),
         PLUGIN_WORK_WEEKLY.to_string(),
         PLUGIN_DEVTOOLS.to_string(),
@@ -198,16 +213,20 @@ pub fn all_builtin_plugins() -> Vec<String> {
         PLUGIN_INSURANCE_POLICY.to_string(),
         PLUGIN_TENCENT_DOCS.to_string(),
         PLUGIN_WECHAT_NOTIFY.to_string(),
-    ]
+    ];
+    list.extend(persona_pack_plugins());
+    list
 }
 
 pub fn generic_work_plugins() -> Vec<String> {
-    vec![
+    let mut list = vec![
         PLUGIN_WORK_LEDGER.to_string(),
         PLUGIN_WORK_WEEKLY.to_string(),
         PLUGIN_DEVTOOLS.to_string(),
         PLUGIN_CONNECTORS.to_string(),
-    ]
+    ];
+    list.extend(persona_pack_plugins());
+    list
 }
 
 fn sanitize_profile_id(raw: &str) -> String {
@@ -234,7 +253,7 @@ fn sanitize_profile_id(raw: &str) -> String {
 pub fn default_workspace_registry() -> WorkspaceRegistryState {
     let now = now_iso();
     WorkspaceRegistryState {
-        schema_version: 3,
+        schema_version: 4,
         active_workspace_id: WORKSPACE_ENTERPRISE_ID.to_string(),
         profiles: vec![
             WorkspaceProfile {
@@ -316,8 +335,9 @@ pub fn external_plugins_dir(root: &Path) -> PathBuf {
 fn normalize_registry(state: &mut WorkspaceRegistryState) {
     let needs_v2_devtools_migration = state.schema_version < 2;
     let needs_v3_connectors_migration = state.schema_version < 3;
-    if state.schema_version < 3 {
-        state.schema_version = 3;
+    let needs_v4_persona_packs_migration = state.schema_version < 4;
+    if state.schema_version < 4 {
+        state.schema_version = 4;
     }
     if state.profiles.is_empty() {
         *state = default_workspace_registry();
@@ -338,6 +358,13 @@ fn normalize_registry(state: &mut WorkspaceRegistryState) {
                 && !p.enabled_plugins.iter().any(|id| id == PLUGIN_CONNECTORS)
             {
                 p.enabled_plugins.push(PLUGIN_CONNECTORS.to_string());
+            }
+            if needs_v4_persona_packs_migration {
+                for pid in persona_pack_plugins() {
+                    if !p.enabled_plugins.iter().any(|id| id == &pid) {
+                        p.enabled_plugins.push(pid);
+                    }
+                }
             }
         }
         p.rd_ratio_target = p.rd_ratio_target.clamp(0.1, 0.9);
@@ -1353,5 +1380,30 @@ mod tests {
 
         let td_restored = load_tencent_docs_from_root(tmp.path()).unwrap();
         assert_eq!(td_restored.mcp_token, "td-token-a");
+    }
+
+    #[test]
+    fn test_schema_v3_migrates_persona_packs_without_breaking_enterprise_plugins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut reg = default_workspace_registry();
+        reg.schema_version = 3;
+        for p in &mut reg.profiles {
+            p.enabled_plugins.retain(|id| !id.starts_with("builtin.pack.persona_"));
+        }
+        atomic_write_json(&workspaces_registry_path(tmp.path()), &reg).unwrap();
+
+        let loaded = load_registry_from_root(tmp.path()).unwrap();
+        assert_eq!(loaded.schema_version, 4);
+        let ent = loaded.profiles.iter().find(|p| p.id == WORKSPACE_ENTERPRISE_ID).unwrap();
+        assert!(profile_has_plugin(ent, PLUGIN_DEVOPS));
+        assert!(profile_has_plugin(ent, PLUGIN_ATTENDANCE));
+        assert!(profile_has_plugin(ent, PLUGIN_PERSONA_ACCOUNTING));
+        assert!(profile_has_plugin(ent, PLUGIN_PERSONA_DESIGNER));
+        assert!(profile_has_plugin(ent, PLUGIN_PERSONA_TEACHER));
+        assert!(profile_has_plugin(ent, PLUGIN_PERSONA_OPS));
+        assert!(profile_has_plugin(ent, PLUGIN_PERSONA_HR));
+
+        let personal = loaded.profiles.iter().find(|p| p.id == WORKSPACE_PERSONAL_ID).unwrap();
+        assert!(personal.enabled_plugins.is_empty());
     }
 }

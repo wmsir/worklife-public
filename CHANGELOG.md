@@ -2,6 +2,22 @@
 
 All notable changes to **LifeWork Studio** are documented in this file.
 
+## [0.7.0] - 2026-12-19 (FWPT 71-in-1 Offline Toolbox & Multi-Profession Persona Suites — 92 Tools)
+
+### Added
+- **Complete FWPT 71-in-1 Offline Toolbox Packed Locally (`/tools`)**:
+  - Packaged all 71 utilities from `fwpt.cn/tools` across all 9 categories (`数据与 SQL 12` · `编码与安全 12` · `文本与正则 17` · `图像多媒体 6` · `文档与 PDF 4` · `数学与工程 3` · `网络探针 7` · `商业金融 4` · `生活实用 6`) with zero cloud upload:
+    - Real offline QR Code generator & local image decoder (`qrcode` + `jsqr`), real offline PDF split/extract/merge/text/metadata-sanitizer (`pdf-lib`), HTML5 Canvas image converter/compressor/resizer/watermark/9-grid-splitter/pixel-eyedropper, Web Crypto AES-256-GCM/CBC, MD5+SHA hasher, Web Audio Morse buzzer, SQL DDL-to-Entity, YAML/XML/JSON/CSV converters, LCS Diff, Regex Studio & Cheatsheet, Markdown GFM preview, Cron predictor, CIDR/Ports/HTTP/UA/IP probe, Mortgage/Tax/Compound/Car Loan, Workday Calendar, Unit Converter, BMI/BMR, Currency Exchange, Stopwatch, and Decision Wheel.
+- **21 Profession-Specific Persona Tools Across 6 Plug-and-Play Packs**:
+  - **会计 / 财务套件 (`builtin.pack.persona_accounting`, 5 tools)**: VAT Tax-Inclusive/Exclusive Splitter with RMB Uppercase, Batch Invoice/Reimbursement RMB Uppercase & Summary, Fixed Asset Depreciation (Straight-Line / DDB / SYD + CSV), Bank-to-Ledger Reconciliation Diff, and Employer Cost + Annual Bonus Tax Cliff Optimizer.
+  - **设计师 / 新媒体套件 (`builtin.pack.persona_designer`, 4 tools)**: Brand 50–900 Palette & WCAG AA/AAA Contrast Checker, Typographic Scale & 300DPI mm/px Converter, Aspect Ratio & UI Grid Column Calculator, and SVG Minifier + Glassmorphism CSS Lab.
+  - **老师 / 教培套件 (`builtin.pack.persona_teacher`, 4 tools)**: Class Score Distribution & Ranking Analyzer (+ CSV), Classroom No-Repeat Random Roll Call & Balanced Grouping (local roster memory), Smart Classroom Seating Chart & Weekly Row Rotation (+ CSV), and Multi-Dimension Term Comment Batch Generator.
+  - **程序员增强 (`builtin.pack.devtools`, +2 tools)**: Linux Chmod Permission Matrix & JSON-to-TS/Java/Go/Python Dataclass Generator.
+  - **运营 / 产品 / 商务套件 (`builtin.pack.persona_ops`, 3 tools)**: Ad ROI / Margin / Breakeven Calculator, A/B Test Z-Score & p-value Significance Checker, and Batch UTM Link Builder.
+  - **行政 / HR / 法务套件 (`builtin.pack.persona_hr`, 3 tools)**: China Labor Law N/N+1/2N Severance & Annual Leave Calculator, Contract Probation Cap & 30-Day Renewal Reminder Calculator, and Fair Team Duty Roster (+ CSV) & Meeting Cost Estimator.
+- **Panoramic 92-Tool Hall + Dual-Pane Focused Workbench**:
+  - Instant search, Persona quick-filter pills, 15 category chips, starred favorites, recent tool history, lazy-loaded code-split bundles, and 1-click plug-and-play Persona Pack toggles in both `/tools` and `/workspaces` (automatic `schema_version = 4` migration).
+
 ## [0.6.1] - 2026-12-18 (Legacy Enterprise Compatibility & First-Class Company Profile Config)
 
 ### Added

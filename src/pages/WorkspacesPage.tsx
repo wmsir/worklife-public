@@ -34,6 +34,11 @@ import {
   FWPT_PRESET_LINKS,
   PLUGIN_CONNECTORS,
   PLUGIN_DEVTOOLS,
+  PLUGIN_PERSONA_ACCOUNTING,
+  PLUGIN_PERSONA_DESIGNER,
+  PLUGIN_PERSONA_HR,
+  PLUGIN_PERSONA_OPS,
+  PLUGIN_PERSONA_TEACHER,
   PLUGIN_WORK_LEDGER,
   PLUGIN_WORK_WEEKLY,
   isPluginEnabled,
@@ -75,7 +80,17 @@ function ModeBadge({ mode }: { mode: WorkspaceMode }) {
 
 const MODE_PRESET_PLUGINS: Record<WorkspaceMode, string[]> = {
   personal: [],
-  generic: [PLUGIN_WORK_LEDGER, PLUGIN_WORK_WEEKLY, PLUGIN_DEVTOOLS, PLUGIN_CONNECTORS],
+  generic: [
+    PLUGIN_WORK_LEDGER,
+    PLUGIN_WORK_WEEKLY,
+    PLUGIN_DEVTOOLS,
+    PLUGIN_PERSONA_ACCOUNTING,
+    PLUGIN_PERSONA_DESIGNER,
+    PLUGIN_PERSONA_TEACHER,
+    PLUGIN_PERSONA_OPS,
+    PLUGIN_PERSONA_HR,
+    PLUGIN_CONNECTORS,
+  ],
   company: BUILTIN_PLUGINS.map((p) => p.id),
 };
 
@@ -460,6 +475,11 @@ export function WorkspacesPage() {
         key: "work-core",
         title: "通用工作底座（跨公司适用）",
         items: BUILTIN_PLUGINS.filter((p) => p.category === "work-core"),
+      },
+      {
+        key: "persona-pack",
+        title: "职业人群百宝箱套件（程序员 / 会计 / 设计师 / 老师 / 运营 / HR 按需插拔）",
+        items: BUILTIN_PLUGINS.filter((p) => p.category === "persona-pack"),
       },
       {
         key: "company-pack",

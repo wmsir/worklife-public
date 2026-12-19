@@ -1,1253 +1,633 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  Calendar,
-  Clock,
-  Code2,
-  Copy,
+  ArrowLeft,
+  Check,
   ExternalLink,
-  FileText,
-  HeartPulse,
-  KeyRound,
+  LayoutGrid,
   Layers,
-  Pause,
-  Play,
-  RefreshCw,
+  Search,
+  SlidersHorizontal,
   Sparkles,
-  StickyNote,
+  Star,
   Wrench,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { DevCronNetPanel } from "../components/toolbox/DevCronNetPanel";
-import { DevTextRegexPanel } from "../components/toolbox/DevTextRegexPanel";
-import { LifeFinanceCalculatorsPanel } from "../components/toolbox/LifeFinanceCalculatorsPanel";
-import { SegmentedTabs } from "../components/UiKit";
-import { isPluginEnabled, PLUGIN_DEVTOOLS } from "../core/pluginRegistry";
+import { ToolRunner } from "../components/toolbox/ToolRunner";
+import {
+  ALL_TOOLS,
+  FWPT_71_COUNT,
+  PERSONA_DEFS,
+  PERSONA_TOOL_COUNT,
+  TOOL_CATEGORIES,
+  getToolById,
+  type PersonaId,
+  type ToolCategoryId,
+  type ToolDef,
+} from "../components/toolbox/toolRegistry";
+import { isPersonalOnlyMode, isPluginEnabled } from "../core/pluginRegistry";
 import { api } from "../lib/api";
-import { addDaysYmd, diffDaysYmd, formatYmd, todayYmd } from "../lib/date";
-import { getLunarAlmanac } from "../lib/lunar";
-import type { CnDayInfo } from "../lib/types";
 import { useAppStore } from "../store/appStore";
 
-type ToolTab = "life" | "time" | "batch" | "json" | "encode" | "diff_regex" | "cron_net";
+const FAV_STORAGE_KEY = "lw.toolbox.favorites.v1";
+const RECENT_STORAGE_KEY = "lw.toolbox.recent.v1";
+const HIDDEN_PERSONAS_KEY = "lw.toolbox.hiddenPersonas.v1";
 
-function formatLocalDateTime(ms: number): string {
-  const d = new Date(ms);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  const ss = String(d.getSeconds()).padStart(2, "0");
-  return `${y}-${m}-${day} ${hh}:${mm}:${ss}`;
-}
-
-function amountToChineseUpper(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  const num = Number(trimmed);
-  if (!Number.isFinite(num) || num < 0) return "请输入有效的非负金额数字";
-  if (num >= 1e12) return "金额过大（需小于万亿）";
-  const digits = ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"];
-  const radices = ["", "拾", "佰", "仟"];
-  const bigUnits = ["", "万", "亿"];
-  const decUnits = ["角", "分"];
-
-  const rounded = Math.round(num * 100);
-  const intPart = Math.floor(rounded / 100);
-  const decPart = rounded % 100;
-
-  let out = "";
-  if (intPart === 0) {
-    out = "零元";
-  } else {
-    const intStr = String(intPart);
-    let zeroCount = 0;
-    for (let i = 0; i < intStr.length; i += 1) {
-      const p = intStr.length - 1 - i;
-      const d = Number(intStr[i]);
-      const quotient = Math.floor(p / 4);
-      const modulus = p % 4;
-      if (d === 0) {
-        zeroCount += 1;
-      } else {
-        if (zeroCount > 0) out += "零";
-        zeroCount = 0;
-        out += digits[d] + radices[modulus];
-      }
-      if (modulus === 0 && zeroCount < 4) {
-        out += bigUnits[quotient];
-      }
-    }
-    out += "元";
+function loadStringArray(key: string, fallback: string[]): string[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : fallback;
+  } catch {
+    return fallback;
   }
+}
 
-  if (decPart === 0) {
-    out += "整";
-  } else {
-    const jiao = Math.floor(decPart / 10);
-    const fen = decPart % 10;
-    if (jiao > 0) out += digits[jiao] + decUnits[0];
-    else if (intPart > 0) out += "零";
-    if (fen > 0) out += digits[fen] + decUnits[1];
+function saveStringArray(key: string, arr: string[]) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(arr));
+  } catch {
+    // ignore
   }
-  return out;
 }
 
-function sortJsonKeysDeep(val: unknown): unknown {
-  if (Array.isArray(val)) return val.map(sortJsonKeysDeep);
-  if (val && typeof val === "object") {
-    const sorted: Record<string, unknown> = {};
-    for (const k of Object.keys(val as Record<string, unknown>).sort()) {
-      sorted[k] = sortJsonKeysDeep((val as Record<string, unknown>)[k]);
-    }
-    return sorted;
-  }
-  return val;
-}
+const DEFAULT_FAVS = [
+  "sql-in-builder",
+  "json-formatter",
+  "acct-vat-calc",
+  "pdf-merger",
+  "qrcode-tool",
+  "edu-score-analyzer",
+];
 
-function isDefaultWorkday(ymd: string): boolean {
-  const [y, m, d] = ymd.split("-").map(Number);
-  const dow = new Date(y, m - 1, d).getDay();
-  return dow !== 0 && dow !== 6;
-}
+type ProfessionKey = Exclude<PersonaId, "all" | "favorites" | "recent" | "life">;
+
+const PROFESSION_KEYS: ProfessionKey[] = [
+  "developer",
+  "accountant",
+  "designer",
+  "teacher",
+  "ops",
+  "hr",
+];
 
 export function ToolboxPage() {
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
-  const devtoolsEnabled = isPluginEnabled(activeWorkspace, PLUGIN_DEVTOOLS);
-  const [tab, setTab] = useState<ToolTab>("life");
-  const today = todayYmd();
+  const personalMode = isPersonalOnlyMode(activeWorkspace);
 
-  const tabItems = useMemo<{ value: ToolTab; label: string }[]>(() => {
-    const core: { value: ToolTab; label: string }[] = [
-      { value: "life", label: "生活财务与健康" },
-      { value: "time", label: "时间戳与工作日" },
-      { value: "encode", label: "编码 · UUID · 大写金额" },
-    ];
-    if (!devtoolsEnabled) return core;
-    return [
-      ...core,
-      { value: "batch", label: "单号 SQL 拼接" },
-      { value: "json", label: "JSON 美化" },
-      { value: "diff_regex", label: "Diff · 正则 · JWT/密码" },
-      { value: "cron_net", label: "Cron · 实体 · CIDR/端口" },
-    ];
-  }, [devtoolsEnabled]);
-
-  const effectiveTab: ToolTab = tabItems.some((item) => item.value === tab) ? tab : "life";
-
-  // ---- Tab 1: Time & Workday Calculator ----
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const [clockRunning, setClockRunning] = useState(true);
-  const [tsInput, setTsInput] = useState(() => String(Date.now()));
-  const [dtDate, setDtDate] = useState(today);
-  const [dtTime, setDtTime] = useState(() => formatLocalDateTime(Date.now()).slice(11));
-
-  const [rangeStart, setRangeStart] = useState(today);
-  const [rangeEnd, setRangeEnd] = useState(() => addDaysYmd(today, 14));
-  const [shiftBaseDate, setShiftBaseDate] = useState(today);
-  const [shiftDelta, setShiftDelta] = useState("5");
-  const [shiftUnit, setShiftUnit] = useState<"workday" | "natural">("workday");
-  const [cnMonthCache, setCnMonthCache] = useState<Record<string, CnDayInfo>>({});
-
-  useEffect(() => {
-    if (!clockRunning || effectiveTab !== "time") return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [clockRunning, effectiveTab]);
-
-  // Fetch Chinese holiday info for months used in workday calculations
-  useEffect(() => {
-    if (effectiveTab !== "time") return;
-    const months = new Set<string>();
-    for (const ymd of [rangeStart, rangeEnd, shiftBaseDate]) {
-      if (/^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
-        months.add(ymd.slice(0, 7));
-      }
-    }
-    const [sy, sm] = rangeStart.split("-").map(Number);
-    const [ey, em] = rangeEnd.split("-").map(Number);
-    if (sy && sm && ey && em) {
-      let curY = sy;
-      let curM = sm;
-      let guard = 0;
-      while ((curY < ey || (curY === ey && curM <= em)) && guard < 12) {
-        months.add(`${curY}-${String(curM).padStart(2, "0")}`);
-        curM += 1;
-        if (curM > 12) {
-          curM = 1;
-          curY += 1;
-        }
-        guard += 1;
-      }
-    }
-    if (shiftBaseDate) {
-      const approxTarget = addDaysYmd(shiftBaseDate, (Number(shiftDelta) || 0) * 2 + 10);
-      const approxPrev = addDaysYmd(shiftBaseDate, -Math.abs(Number(shiftDelta) || 0) * 2 - 10);
-      months.add(approxTarget.slice(0, 7));
-      months.add(approxPrev.slice(0, 7));
-    }
-
-    let cancelled = false;
-    void Promise.all(
-      Array.from(months).map((ym) => {
-        const [y, m] = ym.split("-").map(Number);
-        return api.getCalendarMonthInfo(y, m).catch(() => ({}));
-      }),
-    ).then((maps) => {
-      if (cancelled) return;
-      const merged: Record<string, CnDayInfo> = {};
-      for (const mp of maps) {
-        Object.assign(merged, mp);
-      }
-      setCnMonthCache((prev) => ({ ...prev, ...merged }));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [effectiveTab, rangeStart, rangeEnd, shiftBaseDate, shiftDelta]);
-
-  const parsedTsResult = useMemo(() => {
-    const clean = tsInput.trim();
-    if (!clean) return null;
-    const num = Number(clean);
-    if (!Number.isFinite(num)) return { error: "请输入有效的数字时间戳（10位秒或13位毫秒）" };
-    const isSec = Math.abs(num) < 1e11;
-    const ms = Math.round(isSec ? num * 1000 : num);
-    const d = new Date(ms);
-    if (Number.isNaN(d.getTime())) return { error: "时间戳超出有效日期范围" };
-    const localStr = formatLocalDateTime(ms);
-    const ymd = formatYmd(d);
-    const almanac = getLunarAlmanac(ymd);
-    return {
-      unit: isSec ? "10位秒级 (自动×1000)" : "13位毫秒级",
-      ms,
-      sec: Math.floor(ms / 1000),
-      localStr,
-      isoUtc: d.toISOString(),
-      almanac,
-    };
-  }, [tsInput]);
-
-  const parsedDtResult = useMemo(() => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dtDate)) return null;
-    const safeTime = /^\d{2}:\d{2}(:\d{2})?$/.test(dtTime.trim())
-      ? dtTime.trim().length === 5
-        ? `${dtTime.trim()}:00`
-        : dtTime.trim()
-      : "00:00:00";
-    const [y, m, d] = dtDate.split("-").map(Number);
-    const [hh, mm, ss] = safeTime.split(":").map(Number);
-    const dt = new Date(y, m - 1, d, hh, mm, ss, 0);
-    if (Number.isNaN(dt.getTime())) return null;
-    const ms = dt.getTime();
-    return {
-      ms,
-      sec: Math.floor(ms / 1000),
-      almanac: getLunarAlmanac(dtDate),
-    };
-  }, [dtDate, dtTime]);
-
-  const rangeStats = useMemo(() => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(rangeStart) || !/^\d{4}-\d{2}-\d{2}$/.test(rangeEnd)) {
-      return null;
-    }
-    const diff = diffDaysYmd(rangeEnd, rangeStart);
-    const absDays = Math.abs(diff);
-    const low = diff >= 0 ? rangeStart : rangeEnd;
-    const high = diff >= 0 ? rangeEnd : rangeStart;
-    let workdays = 0;
-    let restdays = 0;
-    if (absDays <= 400) {
-      let cur = low;
-      while (cur <= high) {
-        const cn = cnMonthCache[cur];
-        const isWork = cn ? cn.is_workday : isDefaultWorkday(cur);
-        if (isWork) workdays += 1;
-        else restdays += 1;
-        cur = addDaysYmd(cur, 1);
-      }
-    }
-    return { diff, absDays, workdays, restdays, capped: absDays > 400 };
-  }, [rangeStart, rangeEnd, cnMonthCache]);
-
-  const shiftResult = useMemo(() => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(shiftBaseDate)) return null;
-    const delta = Math.trunc(Number(shiftDelta) || 0);
-    if (Math.abs(delta) > 365) return null;
-    let target = shiftBaseDate;
-    if (shiftUnit === "natural") {
-      target = addDaysYmd(shiftBaseDate, delta);
-    } else if (delta !== 0) {
-      const step = delta > 0 ? 1 : -1;
-      let remaining = Math.abs(delta);
-      let cur = shiftBaseDate;
-      let guard = 0;
-      while (remaining > 0 && guard < 800) {
-        cur = addDaysYmd(cur, step);
-        const cn = cnMonthCache[cur];
-        const isWork = cn ? cn.is_workday : isDefaultWorkday(cur);
-        if (isWork) remaining -= 1;
-        guard += 1;
-      }
-      target = cur;
-    }
-    return {
-      target,
-      almanac: getLunarAlmanac(target),
-      cn: cnMonthCache[target],
-    };
-  }, [shiftBaseDate, shiftDelta, shiftUnit, cnMonthCache]);
-
-  // ---- Tab 2: Batch Text & SQL IN ----
-  const [batchInput, setBatchInput] = useState("");
-  const [batchDedup, setBatchDedup] = useState(true);
-  const [batchTrim, setBatchTrim] = useState(true);
-  const [batchSort, setBatchSort] = useState(false);
-
-  const batchProcessed = useMemo(() => {
-    const rawLines = batchInput.split(/\r?\n/);
-    let items = rawLines.map((l) => (batchTrim ? l.trim() : l)).filter((l) => l.length > 0);
-    const beforeDedupCount = items.length;
-    if (batchDedup) {
-      items = Array.from(new Set(items));
-    }
-    if (batchSort) {
-      items = [...items].sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
-    }
-    const sqlStrings =
-      items.length > 0
-        ? `(${items.map((x) => `'${x.replace(/'/g, "''")}'`).join(", ")})`
-        : "()";
-    const sqlRaw = items.length > 0 ? `(${items.join(", ")})` : "()";
-    const commaJoin = items.join(",");
-    const jsonArray = JSON.stringify(items);
-    const newlineText = items.join("\n");
-    return {
-      rawCount: rawLines.filter((l) => l.trim().length > 0).length,
-      dedupRemoved: beforeDedupCount - items.length,
-      items,
-      sqlStrings,
-      sqlRaw,
-      commaJoin,
-      jsonArray,
-      newlineText,
-    };
-  }, [batchInput, batchDedup, batchTrim, batchSort]);
-
-  // ---- Tab 3: JSON Tools ----
-  const [jsonText, setJsonText] = useState(
-    '{\n  "taskCode": "TASK-0001",\n  "status": "开发中",\n  "hours": 7.5\n}',
+  const [persona, setPersona] = useState<PersonaId>("all");
+  const [categoryFilter, setCategoryFilter] = useState<ToolCategoryId | "all">("all");
+  const [query, setQuery] = useState("");
+  const [viewMode, setViewMode] = useState<"catalog" | "tool">("catalog");
+  const [activeToolId, setActiveToolId] = useState<string>("sql-in-builder");
+  const [favorites, setFavorites] = useState<string[]>(() => loadStringArray(FAV_STORAGE_KEY, DEFAULT_FAVS));
+  const [recentIds, setRecentIds] = useState<string[]>(() => loadStringArray(RECENT_STORAGE_KEY, []));
+  const [hiddenPersonas, setHiddenPersonas] = useState<string[]>(() =>
+    loadStringArray(HIDDEN_PERSONAS_KEY, []),
   );
-  const jsonValidation = useMemo(() => {
-    if (!jsonText.trim()) return { valid: null as boolean | null, message: "" };
-    try {
-      const parsed = JSON.parse(jsonText);
-      const typeDesc = Array.isArray(parsed)
-        ? `数组 (${parsed.length} 项)`
-        : parsed && typeof parsed === "object"
-          ? `对象 (${Object.keys(parsed).length} 个字段)`
-          : typeof parsed;
-      return { valid: true, message: `JSON 格式合法 · ${typeDesc} · ${jsonText.length} 字符` };
-    } catch (e) {
-      return { valid: false, message: `JSON 语法错误：${String(e)}` };
-    }
-  }, [jsonText]);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
 
-  const handleJsonAction = (mode: "pretty" | "minify" | "sort" | "escape" | "unescape") => {
-    try {
-      if (mode === "escape") {
-        setJsonText(JSON.stringify(jsonText));
-        toast.success("已转换为转义字符串");
-        return;
-      }
-      if (mode === "unescape") {
-        let val: unknown = jsonText.trim();
-        if (typeof val === "string" && val.startsWith('"') && val.endsWith('"')) {
-          val = JSON.parse(val);
-        } else {
-          const raw = jsonText
-            .replace(/\\n/g, "\n")
-            .replace(/\\r/g, "\r")
-            .replace(/\\t/g, "\t")
-            .replace(/\\"/g, '"')
-            .replace(/\\\\/g, "\\");
-          val = raw;
-        }
-        const str = typeof val === "string" ? val : JSON.stringify(val, null, 2);
-        try {
-          const inner = JSON.parse(str);
-          setJsonText(JSON.stringify(inner, null, 2));
-        } catch {
-          setJsonText(str);
-        }
-        toast.success("已去除转义");
-        return;
-      }
-      const parsed = JSON.parse(jsonText);
-      if (mode === "pretty") {
-        setJsonText(JSON.stringify(parsed, null, 2));
-        toast.success("已格式化美化 JSON");
-      } else if (mode === "minify") {
-        setJsonText(JSON.stringify(parsed));
-        toast.success("已压缩为单行 JSON");
-      } else if (mode === "sort") {
-        setJsonText(JSON.stringify(sortJsonKeysDeep(parsed), null, 2));
-        toast.success("已按 Key 字典序重排 JSON");
-      }
-    } catch (e) {
-      toast.error(`处理失败: ${String(e)}`);
-    }
+  const isPersonaPackEnabled = (pKey: ProfessionKey): boolean => {
+    if (hiddenPersonas.includes(pKey)) return false;
+    if (personalMode) return true;
+    const pDef = PERSONA_DEFS.find((d) => d.id === pKey);
+    if (!pDef?.pluginId) return true;
+    return isPluginEnabled(activeWorkspace, pDef.pluginId);
   };
 
-  // ---- Tab 4: Encode / UUID / RMB ----
-  const [rmbInput, setRmbInput] = useState("12580.50");
-  const [codecInput, setCodecInput] = useState("");
-  const [codecOutput, setCodecOutput] = useState("");
-  const [uuidCount, setUuidCount] = useState(5);
-  const [uuidNoDash, setUuidNoDash] = useState(false);
-  const [uuidUpper, setUuidUpper] = useState(false);
-  const [uuidList, setUuidList] = useState<string[]>(() =>
-    Array.from({ length: 5 }, () => crypto.randomUUID()),
+  const enabledProfessions = useMemo(
+    () => PROFESSION_KEYS.filter((k) => isPersonaPackEnabled(k)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [hiddenPersonas, personalMode, activeWorkspace],
   );
 
-  const copyText = async (txt: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(txt);
-      toast.success(`已复制${label}`);
-    } catch (e) {
-      toast.error(`复制失败: ${String(e)}`);
-    }
-  };
-
-  const generateUuids = (count = uuidCount, noDash = uuidNoDash, upper = uuidUpper) => {
-    const out = Array.from({ length: count }, () => {
-      let id = crypto.randomUUID() as string;
-      if (noDash) id = id.replace(/-/g, "");
-      if (upper) id = id.toUpperCase();
-      return id;
+  // Filter available tools respecting user's local persona pack toggles
+  const availableTools = useMemo(() => {
+    return ALL_TOOLS.filter((tool) => {
+      if (tool.source === "fwpt71") return true;
+      // Persona exclusive tools are visible if at least one of their target professions is enabled
+      return tool.personas.some((p) => p === "life" || enabledProfessions.includes(p as ProfessionKey));
     });
-    setUuidList(out);
-  };
+  }, [enabledProfessions]);
 
-  const generateStrongPassword = (length: number) => {
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*_-";
-    const arr = new Uint32Array(length);
-    crypto.getRandomValues(arr);
-    const pwd = Array.from(arr, (n) => chars[n % chars.length]).join("");
-    setCodecOutput(pwd);
-    void copyText(pwd, `${length} 位随机强密码`);
-  };
+  const visiblePersonas = useMemo(() => {
+    return PERSONA_DEFS.filter((p) => {
+      if (p.id === "all" || p.id === "favorites" || p.id === "recent" || p.id === "life") return true;
+      return enabledProfessions.includes(p.id as ProfessionKey);
+    });
+  }, [enabledProfessions]);
 
-  const handleCodec = (mode: "urlEnc" | "urlDec" | "b64Enc" | "b64Dec") => {
-    try {
-      if (mode === "urlEnc") setCodecOutput(encodeURIComponent(codecInput));
-      else if (mode === "urlDec") setCodecOutput(decodeURIComponent(codecInput));
-      else if (mode === "b64Enc") {
-        const bytes = new TextEncoder().encode(codecInput);
-        let bin = "";
-        bytes.forEach((b) => {
-          bin += String.fromCharCode(b);
-        });
-        setCodecOutput(btoa(bin));
-      } else {
-        const bin = atob(codecInput.trim());
-        const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-        setCodecOutput(new TextDecoder().decode(bytes));
-      }
-    } catch (e) {
-      toast.error(`转换失败: ${String(e)}`);
+  const effectivePersona: PersonaId = visiblePersonas.some((p) => p.id === persona)
+    ? persona
+    : "all";
+
+  const filteredTools = useMemo(() => {
+    const kw = query.trim().toLowerCase();
+    let list: ToolDef[] = availableTools;
+
+    if (effectivePersona === "favorites") {
+      list = list.filter((t) => favorites.includes(t.id));
+    } else if (effectivePersona === "recent") {
+      const idxMap = new Map(recentIds.map((id, i) => [id, i]));
+      list = list
+        .filter((t) => idxMap.has(t.id))
+        .sort((a, b) => (idxMap.get(a.id) ?? 999) - (idxMap.get(b.id) ?? 999));
+    } else if (effectivePersona !== "all") {
+      list = list.filter((t) => t.personas.includes(effectivePersona));
+      // Put exclusive persona tools first before cross-cutting FWPT tools
+      list = [...list].sort((a, b) => {
+        const aEx = a.source === "persona" ? 0 : 1;
+        const bEx = b.source === "persona" ? 0 : 1;
+        return aEx - bEx;
+      });
     }
+
+    if (categoryFilter !== "all") {
+      list = list.filter((t) => t.category === categoryFilter);
+    }
+
+    if (kw) {
+      list = list.filter((t) => {
+        const hay = `${t.name} ${t.shortName} ${t.id} ${t.desc} ${t.keywords.join(" ")}`.toLowerCase();
+        return hay.includes(kw);
+      });
+    }
+    return list;
+  }, [availableTools, effectivePersona, favorites, recentIds, categoryFilter, query]);
+
+  const groupedCatalog = useMemo(() => {
+    const byCat = new Map<ToolCategoryId, ToolDef[]>();
+    for (const t of filteredTools) {
+      const arr = byCat.get(t.category) ?? [];
+      arr.push(t);
+      byCat.set(t.category, arr);
+    }
+    // When focusing a specific profession, list persona-exclusive category first!
+    const orderedCats =
+      effectivePersona !== "all" && effectivePersona !== "favorites" && effectivePersona !== "recent"
+        ? [
+            ...TOOL_CATEGORIES.filter((c) => c.group === "persona"),
+            ...TOOL_CATEGORIES.filter((c) => c.group === "fwpt"),
+          ]
+        : TOOL_CATEGORIES;
+    return orderedCats
+      .map((cat) => ({ cat, items: byCat.get(cat.id) ?? [] }))
+      .filter((g) => g.items.length > 0);
+  }, [filteredTools, effectivePersona]);
+
+  const activeTool = getToolById(activeToolId) ?? ALL_TOOLS[0];
+  const activeCatDef = TOOL_CATEGORIES.find((c) => c.id === activeTool.category);
+
+  const openTool = (id: string) => {
+    setActiveToolId(id);
+    setViewMode("tool");
+    setRecentIds((prev) => {
+      const next = [id, ...prev.filter((x) => x !== id)].slice(0, 12);
+      saveStringArray(RECENT_STORAGE_KEY, next);
+      return next;
+    });
   };
 
-  const nowAlmanac = useMemo(() => getLunarAlmanac(formatYmd(new Date(nowMs))), [nowMs]);
+  const toggleFav = (id: string) => {
+    setFavorites((prev) => {
+      const exists = prev.includes(id);
+      const next = exists ? prev.filter((x) => x !== id) : [id, ...prev];
+      saveStringArray(FAV_STORAGE_KEY, next);
+      return next;
+    });
+  };
+
+  const toggleLocalPersona = (pKey: ProfessionKey) => {
+    setHiddenPersonas((prev) => {
+      const next = prev.includes(pKey) ? prev.filter((x) => x !== pKey) : [...prev, pKey];
+      saveStringArray(HIDDEN_PERSONAS_KEY, next);
+      return next;
+    });
+  };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5 pb-8">
-      <div className="space-y-3">
+    <div className="mx-auto max-w-[1440px] space-y-4 pb-8">
+      {/* 顶部标题、搜索与视图控制 */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-              <Wrench className="h-4.5 w-4.5" />
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-xs">
+              <Wrench className="h-5 w-5" />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-xl font-bold text-slate-900">个人工具与百宝箱</h1>
-                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-                  {devtoolsEnabled ? "生活核心 + fwpt.cn 研发工具包已启用" : "纯净生活模式工具集"}
+                <h1 className="text-lg font-bold text-slate-900">常用百宝箱 · 全人群离线工具中心</h1>
+                <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
+                  FWPT {FWPT_71_COUNT}合1 + {PERSONA_TOOL_COUNT}款职业专属 = {ALL_TOOLS.length}款
+                </span>
+                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                  纯本地内存计算 · 零上传
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-slate-500">
-                融合 fwpt.cn 高频离线工具：生活财务测算、时间戳/工作日、Diff/正则/JWT/密码、Cron/实体生成与网络速查，支持插件化按需插拔。
+                完整内置 FWPT 服务平台 71 款常用工具，并针对程序员、会计、设计师、老师、运营与 HR 打造专属人群套件，支持按职业自由插拔。
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to="/life/self-care"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
-            >
-              <HeartPulse className="h-3.5 w-3.5" />
-              <span>身心修整与保养</span>
-            </Link>
-            {!devtoolsEnabled && (
-              <Link
-                to="/workspaces"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-100"
-              >
-                <Layers className="h-3.5 w-3.5" />
-                <span>开启研发工具插件</span>
-              </Link>
-            )}
+            <div className="relative min-w-[240px]">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜工具：增值税 / PDF / 二维码 / 成绩 / SQL / 配色…"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-1.5 pr-8 pl-8 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
             <button
               type="button"
-              onClick={() => {
-                void api.openExternalUrl("https://fwpt.cn/tools").catch((e) => toast.error(String(e)));
-              }}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
-              title="在浏览器打开 fwpt.cn 71合1 完整工具箱"
+              onClick={() => setViewMode(viewMode === "catalog" ? "tool" : "catalog")}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                viewMode === "catalog"
+                  ? "border-blue-600 bg-blue-600 text-white"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
             >
-              <span>fwpt.cn 工具箱</span>
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span>{viewMode === "catalog" ? "全景大厅模式" : "返回全景大厅"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCustomizeOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                customizeOpen
+                  ? "border-indigo-400 bg-indigo-50 text-indigo-700"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>定制人群包</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void api.openExternalUrl("https://fwpt.cn/tools")}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 hover:border-blue-300 hover:text-blue-700"
+              title="访问 FWPT 服务平台官网工具箱"
+            >
+              <span>fwpt.cn</span>
               <ExternalLink className="h-3 w-3" />
             </button>
           </div>
         </div>
 
-        <div className="overflow-x-auto pb-1">
-          <SegmentedTabs value={effectiveTab} onChange={setTab} items={tabItems} />
-        </div>
-      </div>
-
-      {/* Tab 0: 生活财务、健康与决策工具（纯离线，全模式可用） */}
-      {effectiveTab === "life" && <LifeFinanceCalculatorsPanel />}
-
-      {/* Tab 1: 时间戳与工作日计算 */}
-      {effectiveTab === "time" && (
-        <div className="space-y-4">
-          {/* 实时时间条 */}
-          <section className="lw-card lw-nums flex flex-wrap items-center justify-between gap-3 p-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <Clock className="h-4 w-4 text-blue-600" />
-                <span className="font-mono">{formatLocalDateTime(nowMs)}</span>
+        {/* 可折叠：职业人群工具包按需插拔面板 */}
+        {customizeOpen && (
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 text-xs space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-indigo-900">
+                <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                <span>按职业人群自由插拔工具包（取消勾选即在当前百宝箱隐藏对应专属工具）</span>
               </div>
-              <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-amber-200/70">
-                {nowAlmanac.zodiacEmoji} {nowAlmanac.zodiacLabel} · 农历{nowAlmanac.lunarDateText}
-              </span>
-              <button
-                type="button"
-                onClick={() => copyText(String(nowMs), "毫秒时间戳")}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700"
-              >
-                <span>ms: {nowMs}</span>
-                <Copy className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => copyText(String(Math.floor(nowMs / 1000)), "秒级时间戳")}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700"
-              >
-                <span>s: {Math.floor(nowMs / 1000)}</span>
-                <Copy className="h-3 w-3" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHiddenPersonas([]);
+                    saveStringArray(HIDDEN_PERSONAS_KEY, []);
+                    toast.success("已恢复显示全部 6 大职业人群工具包");
+                  }}
+                  className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                >
+                  全部显示
+                </button>
+                <Link
+                  to="/workspaces"
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700"
+                >
+                  <Layers className="h-3 w-3" />
+                  <span>工作空间级插件配置 →</span>
+                </Link>
+              </div>
             </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {PROFESSION_KEYS.map((pk) => {
+                const def = PERSONA_DEFS.find((d) => d.id === pk)!;
+                const on = !hiddenPersonas.includes(pk);
+                return (
+                  <button
+                    key={pk}
+                    type="button"
+                    onClick={() => toggleLocalPersona(pk)}
+                    className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 text-left transition ${
+                      on
+                        ? "border-indigo-300 bg-white shadow-2xs"
+                        : "border-slate-200 bg-slate-50/70 opacity-65"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900">
+                        {def.emoji} {def.label}
+                      </div>
+                      <div className="mt-0.5 line-clamp-1 text-[10px] text-slate-500">{def.desc}</div>
+                    </div>
+                    <span
+                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${
+                        on ? "bg-indigo-600 text-white" : "border border-slate-300 bg-white"
+                      }`}
+                    >
+                      {on && <Check className="h-3 w-3" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* 人群视角快捷标签栏 */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {visiblePersonas.map((p) => {
+            const active = effectivePersona === p.id;
+            const pid = p.id;
+            const count =
+              pid === "all"
+                ? availableTools.length
+                : pid === "favorites"
+                  ? favorites.filter((id) => availableTools.some((t) => t.id === id)).length
+                  : pid === "recent"
+                    ? recentIds.filter((id) => availableTools.some((t) => t.id === id)).length
+                    : availableTools.filter((t) => t.personas.includes(pid)).length;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  setPersona(p.id);
+                  setCategoryFilter("all");
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                  active
+                    ? "border-blue-600 bg-blue-600 text-white shadow-2xs"
+                    : "border-slate-200 bg-slate-50/80 text-slate-700 hover:border-blue-300 hover:bg-blue-50/40"
+                }`}
+              >
+                <span>{p.emoji}</span>
+                <span>{p.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
+                    active ? "bg-white/20 text-white" : "bg-white text-slate-500"
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 细分分类快速筛选条（仅在全景大厅模式下展示） */}
+        {viewMode === "catalog" && (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5">
             <button
               type="button"
-              onClick={() => setClockRunning((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              {clockRunning ? (
-                <>
-                  <Pause className="h-3.5 w-3.5 text-amber-600" />
-                  <span>暂停跳动</span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>恢复实时</span>
-                </>
-              )}
-            </button>
-          </section>
-
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {/* 时间戳 -> 日期 */}
-            <section className="lw-card space-y-3 p-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-slate-900">时间戳 → 日期时间</h2>
-                <button
-                  type="button"
-                  onClick={() => setTsInput(String(Date.now()))}
-                  className="text-xs font-medium text-blue-600 hover:underline"
-                >
-                  填入当前毫秒
-                </button>
-              </div>
-              <input
-                type="text"
-                value={tsInput}
-                onChange={(e) => setTsInput(e.target.value)}
-                placeholder="输入 10 位秒或 13 位毫秒时间戳"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-              />
-              {parsedTsResult && "error" in parsedTsResult ? (
-                <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                  {parsedTsResult.error}
-                </div>
-              ) : parsedTsResult ? (
-                <div className="lw-nums space-y-2 rounded-xl bg-slate-50 p-3 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500">识别精度</span>
-                    <span className="font-medium text-slate-700">{parsedTsResult.unit}</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500">北京时间</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText(parsedTsResult.localStr, "北京时间")}
-                      className="inline-flex items-center gap-1 font-mono font-semibold text-blue-700 hover:underline"
-                    >
-                      <span>{parsedTsResult.localStr}</span>
-                      <Copy className="h-3 w-3" />
-                    </button>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500">生肖农历</span>
-                    <span className="font-medium text-amber-800">
-                      {parsedTsResult.almanac.zodiacEmoji} {parsedTsResult.almanac.zodiacLabel} ·{" "}
-                      {parsedTsResult.almanac.lunarDateText}（{parsedTsResult.almanac.weekdayShort}）
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500">ISO / UTC</span>
-                    <span className="font-mono text-[11px] text-slate-600">
-                      {parsedTsResult.isoUtc}
-                    </span>
-                  </div>
-                </div>
-              ) : null}
-            </section>
-
-            {/* 日期 -> 时间戳 */}
-            <section className="lw-card space-y-3 p-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-slate-900">日期时间 → 时间戳</h2>
-                <div className="flex items-center gap-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setDtTime("00:00:00")}
-                    className="text-slate-500 hover:text-blue-600"
-                  >
-                    当日零点
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDtTime("23:59:59")}
-                    className="text-slate-500 hover:text-blue-600"
-                  >
-                    23:59:59
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const now = formatLocalDateTime(Date.now());
-                      setDtDate(now.slice(0, 10));
-                      setDtTime(now.slice(11));
-                    }}
-                    className="font-medium text-blue-600 hover:underline"
-                  >
-                    设为现在
-                  </button>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="date"
-                  value={dtDate}
-                  onChange={(e) => setDtDate(e.target.value)}
-                  className="rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-                />
-                <input
-                  type="text"
-                  value={dtTime}
-                  onChange={(e) => setDtTime(e.target.value)}
-                  placeholder="HH:MM:SS"
-                  className="rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-                />
-              </div>
-              {parsedDtResult && (
-                <div className="lw-nums space-y-2 rounded-xl bg-slate-50 p-3 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500">13 位毫秒戳</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText(String(parsedDtResult.ms), "13位毫秒戳")}
-                      className="inline-flex items-center gap-1 font-mono font-semibold text-blue-700 hover:underline"
-                    >
-                      <span>{parsedDtResult.ms}</span>
-                      <Copy className="h-3 w-3" />
-                    </button>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500">10 位秒戳</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText(String(parsedDtResult.sec), "10位秒戳")}
-                      className="inline-flex items-center gap-1 font-mono font-semibold text-slate-800 hover:underline"
-                    >
-                      <span>{parsedDtResult.sec}</span>
-                      <Copy className="h-3 w-3" />
-                    </button>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500">对应生肖农历</span>
-                    <span className="font-medium text-amber-800">
-                      {parsedDtResult.almanac.zodiacEmoji} {parsedDtResult.almanac.zodiacLabel} ·{" "}
-                      {parsedDtResult.almanac.lunarDateText}（第 {parsedDtResult.almanac.weekOfYear} 周）
-                    </span>
-                  </div>
-                </div>
-              )}
-            </section>
-
-            {/* 工作日间隔计算 */}
-            <section className="lw-card space-y-3 p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <Calendar className="h-4 w-4 text-emerald-600" />
-                <span>日期间隔与法定工作日统计</span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="block">
-                  <span className="mb-1 block text-[11px] text-slate-500">开始日期</span>
-                  <input
-                    type="date"
-                    value={rangeStart}
-                    onChange={(e) => setRangeStart(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-1.5 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-[11px] text-slate-500">结束日期</span>
-                  <input
-                    type="date"
-                    value={rangeEnd}
-                    onChange={(e) => setRangeEnd(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-1.5 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-                  />
-                </label>
-              </div>
-              {rangeStats && (
-                <div className="lw-nums grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3 text-center text-xs">
-                  <div>
-                    <div className="text-[11px] text-slate-500">自然日差值</div>
-                    <div className="mt-0.5 text-base font-bold text-slate-900">
-                      {rangeStats.diff} 天
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500">含法定工作日</div>
-                    <div className="mt-0.5 text-base font-bold text-emerald-700">
-                      {rangeStats.capped ? "超出400天" : `${rangeStats.workdays} 天`}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500">含周末/节假日</div>
-                    <div className="mt-0.5 text-base font-bold text-slate-600">
-                      {rangeStats.capped ? "-" : `${rangeStats.restdays} 天`}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </section>
-
-            {/* 日期推算 */}
-            <section className="lw-card space-y-3 p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <Calendar className="h-4 w-4 text-indigo-600" />
-                <span>日期推算（算提测日 / 发版日）</span>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <label className="block">
-                  <span className="mb-1 block text-[11px] text-slate-500">基准日期</span>
-                  <input
-                    type="date"
-                    value={shiftBaseDate}
-                    onChange={(e) => setShiftBaseDate(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-[11px] text-slate-500">偏移天数（可负）</span>
-                  <input
-                    type="number"
-                    min={-365}
-                    max={365}
-                    value={shiftDelta}
-                    onChange={(e) => setShiftDelta(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-[11px] text-slate-500">计算口径</span>
-                  <select
-                    value={shiftUnit}
-                    onChange={(e) =>
-                      setShiftUnit(e.target.value === "natural" ? "natural" : "workday")
-                    }
-                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-                  >
-                    <option value="workday">法定工作日</option>
-                    <option value="natural">自然日</option>
-                  </select>
-                </label>
-              </div>
-              {shiftResult && (
-                <div className="lw-nums flex flex-wrap items-center justify-between gap-2 rounded-xl bg-indigo-50/60 p-3 text-xs">
-                  <div>
-                    <div className="font-bold text-indigo-900">
-                      {shiftResult.almanac.gregorianFull} {shiftResult.almanac.weekdayLong}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-indigo-700">
-                      {shiftResult.almanac.zodiacEmoji} {shiftResult.almanac.zodiacLabel} · 农历
-                      {shiftResult.almanac.lunarDateText}
-                      {shiftResult.cn ? ` · ${shiftResult.cn.label}` : ""}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => copyText(shiftResult.target, "目标日期")}
-                    className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 font-mono text-xs font-medium text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
-                  >
-                    <span>{shiftResult.target}</span>
-                    <Copy className="h-3 w-3" />
-                  </button>
-                </div>
-              )}
-            </section>
-          </div>
-        </div>
-      )}
-
-      {/* Tab 2: 多行单号去重与 SQL 拼接 */}
-      {effectiveTab === "batch" && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <section className="lw-card flex flex-col space-y-3 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <FileText className="h-4 w-4 text-blue-600" />
-                <span>原始多行文本（单号 / 任务号 / 工号）</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBatchInput("")}
-                className="text-xs text-slate-400 hover:text-rose-600"
-              >
-                清空输入
-              </button>
-            </div>
-            <textarea
-              rows={13}
-              value={batchInput}
-              onChange={(e) => setBatchInput(e.target.value)}
-              placeholder={"每行粘贴一条，例如：\nTASK-0001\nTASK-0002\nTASK-0001"}
-              className="w-full flex-1 rounded-xl border border-slate-200 p-3 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={batchDedup}
-                    onChange={(e) => setBatchDedup(e.target.checked)}
-                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
-                  />
-                  <span>自动去重</span>
-                </label>
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={batchTrim}
-                    onChange={(e) => setBatchTrim(e.target.checked)}
-                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
-                  />
-                  <span>去首尾空格与空行</span>
-                </label>
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={batchSort}
-                    onChange={(e) => setBatchSort(e.target.checked)}
-                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
-                  />
-                  <span>排序</span>
-                </label>
-              </div>
-              <span className="lw-nums text-[11px] text-slate-500">
-                有效 <strong>{batchProcessed.items.length}</strong> 项
-                {batchProcessed.dedupRemoved > 0
-                  ? `（已去重 ${batchProcessed.dedupRemoved} 项）`
-                  : ""}
-              </span>
-            </div>
-          </section>
-
-          <section className="space-y-3">
-            {[
-              {
-                title: "SQL IN 字符串（查库常用）",
-                value: batchProcessed.sqlStrings,
-                label: "SQL IN 字符串",
-              },
-              {
-                title: "SQL IN 数字 / 无引号",
-                value: batchProcessed.sqlRaw,
-                label: "SQL IN 无引号",
-              },
-              {
-                title: "英文逗号分隔",
-                value: batchProcessed.commaJoin,
-                label: "逗号分隔列表",
-              },
-              {
-                title: "JSON 数组",
-                value: batchProcessed.jsonArray,
-                label: "JSON 数组",
-              },
-            ].map((card) => (
-              <div key={card.title} className="lw-card p-3.5">
-                <div className="mb-1.5 flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-800">{card.title}</span>
-                  <button
-                    type="button"
-                    onClick={() => copyText(card.value, card.label)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-50"
-                  >
-                    <Copy className="h-3 w-3" />
-                    <span>复制</span>
-                  </button>
-                </div>
-                <pre className="max-h-24 overflow-auto rounded-lg bg-slate-50 p-2 font-mono text-[11px] break-all whitespace-pre-wrap text-slate-700">
-                  {card.value}
-                </pre>
-              </div>
-            ))}
-
-            <div className="lw-card p-3.5">
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-800">整理后多行结果</span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setBatchInput(batchProcessed.newlineText)}
-                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
-                  >
-                    写回左侧
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => copyText(batchProcessed.newlineText, "整理后多行文本")}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-50"
-                  >
-                    <Copy className="h-3 w-3" />
-                    <span>复制</span>
-                  </button>
-                </div>
-              </div>
-              <pre className="max-h-28 overflow-auto rounded-lg bg-slate-50 p-2 font-mono text-[11px] whitespace-pre-wrap text-slate-700">
-                {batchProcessed.newlineText || "（空）"}
-              </pre>
-            </div>
-          </section>
-        </div>
-      )}
-
-      {/* Tab 3: JSON 美化与校验 */}
-      {effectiveTab === "json" && (
-        <section className="lw-card space-y-3 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleJsonAction("pretty")}
-                className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>格式化美化</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleJsonAction("minify")}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                压缩单行
-              </button>
-              <button
-                type="button"
-                onClick={() => handleJsonAction("sort")}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                按 Key 排序
-              </button>
-              <button
-                type="button"
-                onClick={() => handleJsonAction("unescape")}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                去转义
-              </button>
-              <button
-                type="button"
-                onClick={() => handleJsonAction("escape")}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                加转义
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => copyText(jsonText, "JSON 内容")}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                <span>复制</span>
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!jsonText.trim()) return;
-                  await useAppStore.getState().upsertNote({
-                    title: `JSON 片段 (${today})`,
-                    content: jsonText,
-                    kind: "snippet",
-                    language: "json",
-                    tags: ["JSON"],
-                  });
-                  toast.success("已存入便签与片段库");
-                }}
-                className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
-              >
-                <StickyNote className="h-3.5 w-3.5" />
-                <span>存为片段</span>
-              </button>
-            </div>
-          </div>
-
-          {jsonValidation.valid !== null && (
-            <div
-              className={`rounded-xl px-3 py-2 text-xs font-medium ${
-                jsonValidation.valid
-                  ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
-                  : "border border-rose-200 bg-rose-50 text-rose-700"
+              onClick={() => setCategoryFilter("all")}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                categoryFilter === "all"
+                  ? "bg-slate-900 text-white"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
               }`}
             >
-              {jsonValidation.valid ? "✅ " : "❌ "}
-              {jsonValidation.message}
-            </div>
-          )}
-
-          <textarea
-            rows={16}
-            value={jsonText}
-            onChange={(e) => setJsonText(e.target.value)}
-            placeholder="粘贴 JSON 字符串、接口报文或日志片段..."
-            className="w-full rounded-xl border border-slate-200 p-3 font-mono text-xs leading-relaxed text-slate-800 focus:border-blue-500 focus:outline-none"
-          />
-        </section>
-      )}
-
-      {/* Tab 4: 编码 · UUID · 大写金额 */}
-      {effectiveTab === "encode" && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {/* 人民币大写金额 */}
-          <section className="lw-card space-y-3 p-4">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <Code2 className="h-4 w-4 text-amber-600" />
-              <span>人民币财务大写金额转换</span>
-            </div>
-            <input
-              type="text"
-              value={rmbInput}
-              onChange={(e) => setRmbInput(e.target.value)}
-              placeholder="输入金额，如 12580.50"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
-            />
-            <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-50/70 p-3">
-              <span className="text-sm font-semibold text-amber-950">
-                {amountToChineseUpper(rmbInput) || "（等待输入）"}
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  copyText(amountToChineseUpper(rmbInput), "大写金额")
-                }
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100"
-              >
-                <Copy className="h-3 w-3" />
-                <span>复制</span>
-              </button>
-            </div>
-          </section>
-
-          {/* UUID / 强密码 */}
-          <section className="lw-card space-y-3 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <KeyRound className="h-4 w-4 text-violet-600" />
-                <span>UUID v4 / 随机强密码</span>
-              </div>
-              <div className="flex items-center gap-1.5 text-xs">
+              全部分类 ({filteredTools.length})
+            </button>
+            {TOOL_CATEGORIES.map((cat) => {
+              const cnt = availableTools.filter((t) => {
+                if (t.category !== cat.id) return false;
+                if (effectivePersona === "all") return true;
+                if (effectivePersona === "favorites") return favorites.includes(t.id);
+                if (effectivePersona === "recent") return recentIds.includes(t.id);
+                return t.personas.includes(effectivePersona);
+              }).length;
+              if (cnt === 0) return null;
+              const active = categoryFilter === cat.id;
+              return (
                 <button
+                  key={cat.id}
                   type="button"
-                  onClick={() => generateStrongPassword(16)}
-                  className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                  onClick={() => setCategoryFilter(active ? "all" : cat.id)}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                    active
+                      ? "bg-blue-600 text-white"
+                      : cat.group === "persona"
+                        ? "bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
                 >
-                  生成16位密码
+                  <span>{cat.emoji}</span>
+                  <span>{cat.label}</span>
+                  <span className="opacity-70">{cnt}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => generateUuids()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                  <span>刷新 UUID</span>
-                </button>
-              </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 主区域：全景工具大厅 OR 专注双栏工作台 */}
+      {viewMode === "catalog" ? (
+        <div className="space-y-5">
+          {groupedCatalog.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200 bg-white py-16 text-center text-xs text-slate-400">
+              未找到匹配「{query}」的工具，试试清空搜索词或切换至「全部工具」
             </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-              <label className="inline-flex items-center gap-1">
-                <span>数量</span>
-                <select
-                  value={uuidCount}
-                  onChange={(e) => {
-                    const c = Number(e.target.value);
-                    setUuidCount(c);
-                    generateUuids(c, uuidNoDash, uuidUpper);
-                  }}
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-xs"
-                >
-                  <option value={1}>1</option>
-                  <option value={5}>5</option>
-                  <option value={10}>10</option>
-                </select>
-              </label>
-              <label className="inline-flex items-center gap-1">
-                <input
-                  type="checkbox"
-                  checked={uuidNoDash}
-                  onChange={(e) => {
-                    setUuidNoDash(e.target.checked);
-                    generateUuids(uuidCount, e.target.checked, uuidUpper);
-                  }}
-                />
-                <span>去掉 -</span>
-              </label>
-              <label className="inline-flex items-center gap-1">
-                <input
-                  type="checkbox"
-                  checked={uuidUpper}
-                  onChange={(e) => {
-                    setUuidUpper(e.target.checked);
-                    generateUuids(uuidCount, uuidNoDash, e.target.checked);
-                  }}
-                />
-                <span>大写</span>
-              </label>
-              <button
-                type="button"
-                onClick={() => copyText(uuidList.join("\n"), "全部 UUID")}
-                className="ml-auto text-xs font-medium text-blue-600 hover:underline"
-              >
-                复制全部
-              </button>
-            </div>
-            <div className="space-y-1 rounded-xl bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700">
-              {uuidList.map((id) => (
-                <div key={id} className="flex items-center justify-between gap-2">
-                  <span className="truncate">{id}</span>
-                  <button
-                    type="button"
-                    onClick={() => copyText(id, "UUID")}
-                    className="shrink-0 text-slate-400 hover:text-blue-600"
-                  >
-                    <Copy className="h-3 w-3" />
-                  </button>
+          ) : (
+            groupedCatalog.map(({ cat, items }) => (
+              <section key={cat.id} className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-base">{cat.emoji}</span>
+                    <h2 className="text-sm font-bold text-slate-900">{cat.label}</h2>
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                      {items.length} 款
+                    </span>
+                    <span className="hidden text-xs text-slate-400 sm:inline">{cat.desc}</span>
+                  </div>
+                  {cat.group === "persona" && (
+                    <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                      职业人群专属套件
+                    </span>
+                  )}
                 </div>
-              ))}
-            </div>
-          </section>
 
-          {/* URL & Base64 */}
-          <section className="lw-card space-y-3 p-4 lg:col-span-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-slate-900">
-                URL / UTF-8 Base64 编解码
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {items.map((tool) => {
+                    const isFav = favorites.includes(tool.id);
+                    return (
+                      <div
+                        key={tool.id}
+                        onClick={() => openTool(tool.id)}
+                        className="group flex cursor-pointer flex-col justify-between rounded-2xl border border-slate-200 bg-white p-3.5 transition hover:border-blue-400 hover:shadow-sm"
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-50 text-base group-hover:bg-blue-50">
+                                {tool.emoji}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-bold text-slate-900 group-hover:text-blue-700">
+                                  {tool.name}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                                  <span
+                                    className={`rounded px-1.5 py-0.2 text-[9px] font-semibold ${
+                                      tool.source === "persona"
+                                        ? "bg-indigo-50 text-indigo-700"
+                                        : "bg-slate-100 text-slate-500"
+                                    }`}
+                                  >
+                                    {tool.badge || "FWPT 71合1"}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              title={isFav ? "取消收藏" : "收藏到我的高频工具"}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleFav(tool.id);
+                              }}
+                              className={`shrink-0 rounded-lg p-1 transition ${
+                                isFav
+                                  ? "text-amber-500 hover:bg-amber-50"
+                                  : "text-slate-300 hover:bg-slate-100 hover:text-amber-500"
+                              }`}
+                            >
+                              <Star className={`h-3.5 w-3.5 ${isFav ? "fill-amber-400" : ""}`} />
+                            </button>
+                          </div>
+                          <p className="mt-2 line-clamp-2 text-[11px] leading-relaxed text-slate-500">
+                            {tool.desc}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ))
+          )}
+        </div>
+      ) : (
+        /* 专注单工具双栏工作台 */
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* 左侧快速切换列表 */}
+          <aside className="lg:col-span-3 rounded-2xl border border-slate-200 bg-white p-2.5">
+            <div className="mb-2 flex items-center justify-between px-2 text-[11px] font-semibold text-slate-500">
+              <span>当前筛选列表（{filteredTools.length} 款）</span>
+              <button
+                type="button"
+                onClick={() => setViewMode("catalog")}
+                className="text-blue-600 hover:underline"
+              >
+                全景 92 工具
+              </button>
+            </div>
+            <div className="max-h-[640px] space-y-1 overflow-y-auto pr-1">
+              {(filteredTools.length > 0 ? filteredTools : availableTools).map((t) => {
+                const isCur = t.id === activeTool.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => openTool(t.id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                      isCur
+                        ? "bg-blue-600 font-semibold text-white shadow-2xs"
+                        : "text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span>{t.emoji}</span>
+                      <span className="truncate">{t.shortName}</span>
+                    </span>
+                    {t.badge && !isCur && (
+                      <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[9px] text-indigo-700">
+                        {t.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
+
+          {/* 右侧宽敞工具画布 */}
+          <main className="lg:col-span-9 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+              <div className="flex items-start gap-3">
                 <button
                   type="button"
-                  onClick={() => handleCodec("urlEnc")}
-                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  onClick={() => setViewMode("catalog")}
+                  title="返回全景工具大厅"
+                  className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
                 >
-                  URL 编码
+                  <ArrowLeft className="h-4 w-4" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleCodec("urlDec")}
-                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  URL 解码
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleCodec("b64Enc")}
-                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Base64 编码
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleCodec("b64Dec")}
-                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Base64 解码
-                </button>
-                <button
-                  type="button"
-                  onClick={() => copyText(codecOutput, "转换结果")}
-                  className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700"
-                >
-                  <Copy className="h-3 w-3" />
-                  <span>复制结果</span>
-                </button>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-lg">{activeTool.emoji}</span>
+                    <h2 className="text-base font-bold text-slate-900">{activeTool.name}</h2>
+                    {activeCatDef && (
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-medium text-slate-600">
+                        {activeCatDef.label}
+                      </span>
+                    )}
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        activeTool.source === "persona"
+                          ? "bg-indigo-50 text-indigo-700"
+                          : "bg-emerald-50 text-emerald-700"
+                      }`}
+                    >
+                      {activeTool.badge || "FWPT 71合1 · 纯本地"}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">{activeTool.desc}</p>
+                </div>
               </div>
+
+              <button
+                type="button"
+                onClick={() => toggleFav(activeTool.id)}
+                className={`inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                  favorites.includes(activeTool.id)
+                    ? "border-amber-300 bg-amber-50 text-amber-700"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                <Star
+                  className={`h-3.5 w-3.5 ${favorites.includes(activeTool.id) ? "fill-amber-400 text-amber-500" : ""}`}
+                />
+                <span>{favorites.includes(activeTool.id) ? "已收藏" : "收藏"}</span>
+              </button>
             </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <textarea
-                rows={4}
-                value={codecInput}
-                onChange={(e) => setCodecInput(e.target.value)}
-                placeholder="输入原始文本或待解码字符串..."
-                className="w-full rounded-xl border border-slate-200 p-2.5 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-              />
-              <textarea
-                rows={4}
-                readOnly
-                value={codecOutput}
-                placeholder="转换结果输出在这里..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 font-mono text-xs text-slate-800 focus:outline-none"
-              />
-            </div>
-          </section>
+
+            <ToolRunner key={activeTool.id} toolId={activeTool.id} category={activeTool.category} />
+          </main>
         </div>
       )}
-      {/* Tab 5: 文本 Diff · 正则工作室 · JWT / SHA / 强密码 (DevTools 插件) */}
-      {effectiveTab === "diff_regex" && devtoolsEnabled && <DevTextRegexPanel />}
-
-      {/* Tab 6: Cron 预测 · JSON 转实体 · CIDR / 端口 / HTTP 字典 (DevTools 插件) */}
-      {effectiveTab === "cron_net" && devtoolsEnabled && <DevCronNetPanel />}
     </div>
   );
 }
