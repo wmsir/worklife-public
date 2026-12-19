@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
 use crate::attendance::{
@@ -1136,13 +1137,9 @@ pub fn open_plugins_dir(app: AppHandle) -> Result<(), String> {
     let root = data_root_dir(&app)?;
     let dir = external_plugins_dir(&root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建插件目录失败: {e}"))?;
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer")
-            .arg(&dir)
-            .spawn()
-            .map_err(|e| format!("打开插件目录失败: {e}"))?;
-    }
+    app.opener()
+        .open_path(dir.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| format!("打开插件目录失败: {e}"))?;
     Ok(())
 }
 

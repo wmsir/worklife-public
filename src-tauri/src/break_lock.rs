@@ -320,9 +320,38 @@ pub fn lock_windows_workstation() -> Result<(), String> {
             Err("调用 Windows 系统锁屏失败".to_string())
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        Err("仅 Windows 平台支持系统一键锁屏".to_string())
+        let status = std::process::Command::new("pmset")
+            .arg("displaysleepnow")
+            .status()
+            .map_err(|e| format!("调用 macOS 息屏锁屏命令失败: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("macOS 锁屏命令返回非零状态: {status}"))
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let candidates: &[(&str, &[&str])] = &[
+            ("loginctl", &["lock-session"]),
+            ("xdg-screensaver", &["lock"]),
+            ("gnome-screensaver-command", &["-l"]),
+            ("dm-tool", &["lock"]),
+        ];
+        for (bin, args) in candidates {
+            if let Ok(st) = std::process::Command::new(bin).args(*args).status() {
+                if st.success() {
+                    return Ok(());
+                }
+            }
+        }
+        Err("未找到可用的 Linux 系统锁屏命令（loginctl / xdg-screensaver）".to_string())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        Err("当前系统暂不支持系统级一键锁屏".to_string())
     }
 }
 

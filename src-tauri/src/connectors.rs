@@ -144,6 +144,9 @@ pub struct ReleaseUpdateInfo {
     pub has_update: bool,
     pub release_url: String,
     pub download_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub platform_os: String,
+    pub platform_arch: String,
     pub published_at: String,
     pub notes: String,
 }
@@ -880,6 +883,7 @@ pub fn scaffold_sample_plugins_in_root(root: &Path) -> Result<Vec<String>, Strin
     let mut created = Vec::new();
 
     let script_sample_path = dir.join("sample-hello.lwplugin.json");
+    #[cfg(target_os = "windows")]
     let script_manifest = json!({
         "id": "sample-hello-script",
         "name": "示例本地脚本插件（环境体检）",
@@ -891,6 +895,20 @@ pub fn scaffold_sample_plugins_in_root(root: &Path) -> Result<Vec<String>, Strin
             "-NoProfile",
             "-Command",
             "Write-Output ('{\"status\":\"ok\",\"today\":\"' + $env:LIFEWORK_TODAY + '\",\"dataRoot\":\"' + ($env:LIFEWORK_DATA_ROOT -replace '\\\\','/') + '\",\"message\":\"LifeWork L3 外部脚本运行时就绪！\"}')"
+        ],
+        "timeoutSecs": 10
+    });
+    #[cfg(not(target_os = "windows"))]
+    let script_manifest = json!({
+        "id": "sample-hello-script",
+        "name": "示例本地脚本插件（环境体检）",
+        "version": "1.0.0",
+        "type": "script",
+        "description": "演示如何通过标准输出 JSON 接入自定义 Shell/Python/Node 自动化脚本（macOS / Linux 原生支持）。",
+        "command": "sh",
+        "args": [
+            "-c",
+            "printf '{\"status\":\"ok\",\"today\":\"%s\",\"dataRoot\":\"%s\",\"message\":\"LifeWork L3 外部脚本运行时就绪！\"}\\n' \"$LIFEWORK_TODAY\" \"$LIFEWORK_DATA_ROOT\""
         ],
         "timeoutSecs": 10
     });
@@ -1042,6 +1060,47 @@ pub fn parse_semver_tuple(raw: &str) -> (u32, u32, u32) {
 
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
     parse_semver_tuple(latest) > parse_semver_tuple(current)
+}
+
+pub fn select_release_asset_for_platform(
+    assets: &[Value],
+    os: &str,
+    arch: &str,
+) -> Option<(String, String)> {
+    let find_matching = |pred: &dyn Fn(&str) -> bool| -> Option<(String, String)> {
+        assets.iter().find_map(|a| {
+            let name = a.get("name")?.as_str()?;
+            let url = a.get("browser_download_url")?.as_str()?;
+            if pred(&name.to_ascii_lowercase()) {
+                Some((name.to_string(), url.to_string()))
+            } else {
+                None
+            }
+        })
+    };
+
+    match os {
+        "windows" => find_matching(&|n| n.ends_with(".exe"))
+            .or_else(|| find_matching(&|n| n.ends_with(".msi"))),
+        "macos" => {
+            if arch == "aarch64" {
+                find_matching(&|n| {
+                    n.ends_with(".dmg") && (n.contains("aarch64") || n.contains("arm64"))
+                })
+                .or_else(|| find_matching(&|n| n.ends_with(".dmg")))
+            } else {
+                find_matching(&|n| {
+                    n.ends_with(".dmg") && (n.contains("x64") || n.contains("x86_64"))
+                })
+                .or_else(|| find_matching(&|n| n.ends_with(".dmg")))
+            }
+        }
+        "linux" => find_matching(&|n| n.ends_with(".appimage"))
+            .or_else(|| find_matching(&|n| n.ends_with(".deb")))
+            .or_else(|| find_matching(&|n| n.ends_with(".rpm"))),
+        _ => find_matching(&|n| n.contains("harmony") && n.ends_with(".zip"))
+            .or_else(|| find_matching(&|n| !n.ends_with(".txt"))),
+    }
 }
 
 // ---------- Tauri Commands ----------
@@ -1197,21 +1256,14 @@ pub async fn check_latest_release() -> Result<ReleaseUpdateInfo, String> {
         .chars()
         .take(600)
         .collect();
-    let download_url = val
+    let (asset_name, download_url) = val
         .get("assets")
         .and_then(|a| a.as_array())
         .and_then(|arr| {
-            arr.iter()
-                .find(|a| {
-                    a.get("name")
-                        .and_then(|n| n.as_str())
-                        .map(|n| n.to_ascii_lowercase().ends_with(".exe"))
-                        .unwrap_or(false)
-                })
-                .and_then(|a| a.get("browser_download_url"))
-                .and_then(|u| u.as_str())
-                .map(|s| s.to_string())
-        });
+            select_release_asset_for_platform(arr, std::env::consts::OS, std::env::consts::ARCH)
+        })
+        .map(|(n, u)| (Some(n), Some(u)))
+        .unwrap_or((None, None));
 
     let latest_clean = tag.trim_start_matches(['v', 'V']).to_string();
     let has_update = is_newer_version(&current, &latest_clean);
@@ -1222,6 +1274,9 @@ pub async fn check_latest_release() -> Result<ReleaseUpdateInfo, String> {
         has_update,
         release_url,
         download_url,
+        asset_name,
+        platform_os: std::env::consts::OS.to_string(),
+        platform_arch: std::env::consts::ARCH.to_string(),
         published_at,
         notes,
     })
@@ -1262,6 +1317,43 @@ mod tests {
         assert!(is_newer_version("0.6.0", "v1.0.0"));
         assert!(!is_newer_version("0.6.0", "0.6.0"));
         assert!(!is_newer_version("0.6.1", "0.6.0"));
+    }
+
+    #[test]
+    fn test_select_release_asset_for_each_platform() {
+        let assets = vec![
+            json!({ "name": "SHA256SUMS.txt", "browser_download_url": "https://ex/sums" }),
+            json!({ "name": "LifeWork.exe", "browser_download_url": "https://ex/win" }),
+            json!({ "name": "LifeWork_0.8.0_aarch64.dmg", "browser_download_url": "https://ex/mac-arm" }),
+            json!({ "name": "LifeWork_0.8.0_x64.dmg", "browser_download_url": "https://ex/mac-x64" }),
+            json!({ "name": "LifeWork_0.8.0_amd64.AppImage", "browser_download_url": "https://ex/linux-appimage" }),
+            json!({ "name": "LifeWork_0.8.0_amd64.deb", "browser_download_url": "https://ex/linux-deb" }),
+            json!({ "name": "LifeWork-0.8.0-harmonyos-next-project.zip", "browser_download_url": "https://ex/harmony" }),
+        ];
+
+        assert_eq!(
+            select_release_asset_for_platform(&assets, "windows", "x86_64"),
+            Some(("LifeWork.exe".into(), "https://ex/win".into()))
+        );
+        assert_eq!(
+            select_release_asset_for_platform(&assets, "macos", "aarch64"),
+            Some(("LifeWork_0.8.0_aarch64.dmg".into(), "https://ex/mac-arm".into()))
+        );
+        assert_eq!(
+            select_release_asset_for_platform(&assets, "macos", "x86_64"),
+            Some(("LifeWork_0.8.0_x64.dmg".into(), "https://ex/mac-x64".into()))
+        );
+        assert_eq!(
+            select_release_asset_for_platform(&assets, "linux", "x86_64"),
+            Some(("LifeWork_0.8.0_amd64.AppImage".into(), "https://ex/linux-appimage".into()))
+        );
+        assert_eq!(
+            select_release_asset_for_platform(&assets, "harmonyos", "aarch64"),
+            Some((
+                "LifeWork-0.8.0-harmonyos-next-project.zip".into(),
+                "https://ex/harmony".into()
+            ))
+        );
     }
 
     #[test]

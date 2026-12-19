@@ -1222,6 +1222,9 @@ export interface ReleaseUpdateInfo {
   hasUpdate: boolean;
   releaseUrl: string;
   downloadUrl?: string | null;
+  assetName?: string | null;
+  platformOs?: string;
+  platformArch?: string;
   publishedAt: string;
   notes: string;
 }

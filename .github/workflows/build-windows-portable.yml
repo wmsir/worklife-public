@@ -1,4 +1,4 @@
-name: Build Windows Portable EXE
+name: Build Cross-Platform Releases (Win / macOS / Linux / HarmonyOS)
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "可选：填写版本号（如 v0.1.0）则自动发布 GitHub Release"
+        description: "可选：填写版本号（如 v0.8.0）则自动发布多端 GitHub Release"
         required: false
         default: ""
 
@@ -17,11 +17,12 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-windows-${{ github.ref }}
+  group: build-lifework-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-windows:
+    name: Windows (x64 Portable EXE)
     runs-on: windows-latest
     timeout-minutes: 35
     defaults:
@@ -47,6 +48,7 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
+          key: windows-x64
           workspaces: |
             src-tauri -> target
             launcher -> target
@@ -79,33 +81,244 @@ jobs:
       - name: Build single-file portable LifeWork.exe
         run: npm run app:portable
 
-      - name: Generate SHA256 checksum
+      - name: Verify Windows artifact
         run: |
           $exe = "release-portable\LifeWork.exe"
           if (-not (Test-Path $exe)) {
             throw "Expected output missing: $exe"
           }
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  LifeWork.exe" | Out-File -FilePath "release-portable\SHA256SUMS.txt" -Encoding utf8
           $sizeMb = [Math]::Round((Get-Item $exe).Length / 1MB, 2)
           Write-Host "Built LifeWork.exe ($sizeMb MB), SHA256: $hash"
 
-      - name: Upload portable artifact
+      - name: Upload Windows portable artifact
         uses: actions/upload-artifact@v4
         with:
           name: LifeWork-windows-portable
-          path: |
-            release-portable/LifeWork.exe
-            release-portable/SHA256SUMS.txt
+          path: release-portable/LifeWork.exe
           retention-days: 90
 
+  build-macos:
+    name: macOS (${{ matrix.label }})
+    runs-on: macos-14
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: aarch64
+            label: Apple Silicon
+            run_tests: true
+          - target: x86_64-apple-darwin
+            arch: x64
+            label: Intel x64
+            run_tests: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
+          workspaces: |
+            src-tauri -> target
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests (macOS native)
+        if: matrix.run_tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Build macOS .app bundle
+        run: npx tauri build --target ${{ matrix.target }} --bundles app
+
+      - name: Package macOS .dmg installer
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/LifeWork.app"
+          if [[ ! -d "${APP_PATH}" ]]; then
+            echo "ERROR: Missing ${APP_PATH}" >&2
+            ls -la "src-tauri/target/${{ matrix.target }}/release/bundle/macos" || true
+            exit 1
+          fi
+          mkdir -p release-macos dmg-stage
+          cp -R "${APP_PATH}" dmg-stage/LifeWork.app
+          ln -s /Applications dmg-stage/Applications
+          OUT_DMG="release-macos/LifeWork_${VERSION}_${{ matrix.arch }}.dmg"
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "LifeWork" -srcfolder dmg-stage -ov -format UDZO "${OUT_DMG}"; then
+              break
+            fi
+            echo "hdiutil retry ${attempt}..."
+            sleep 3
+          done
+          test -f "${OUT_DMG}"
+          ls -lh "${OUT_DMG}"
+          shasum -a 256 "${OUT_DMG}"
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LifeWork-macos-${{ matrix.arch }}
+          path: release-macos/*.dmg
+          retention-days: 90
+
+  build-linux:
+    name: Linux (x64 AppImage / deb / rpm)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri 2 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            rpm \
+            pkg-config
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x64
+          workspaces: |
+            src-tauri -> target
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests (Linux)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Build Linux deb, rpm, and AppImage packages
+        env:
+          NO_STRIP: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npx tauri build --bundles deb,rpm,appimage
+
+      - name: Collect Linux release packages
+        run: |
+          set -euo pipefail
+          mkdir -p release-linux
+          cp src-tauri/target/release/bundle/deb/*.deb release-linux/
+          cp src-tauri/target/release/bundle/rpm/*.rpm release-linux/
+          cp src-tauri/target/release/bundle/appimage/*.AppImage release-linux/
+          chmod +x release-linux/*.AppImage
+          ls -lh release-linux/
+          sha256sum release-linux/*
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LifeWork-linux-x64
+          path: release-linux/*
+          retention-days: 90
+
+  build-harmonyos:
+    name: HarmonyOS NEXT (PC / Tablet / Phone Project Bundle)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Build frontend and embed into HarmonyOS NEXT project
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          npm run build
+          mkdir -p harmonyos/entry/src/main/resources/rawfile/dist
+          cp -R dist/. harmonyos/entry/src/main/resources/rawfile/dist/
+          test -f harmonyos/entry/src/main/resources/rawfile/dist/index.html
+          mkdir -p release-harmonyos
+          OUT_ZIP="release-harmonyos/LifeWork_${VERSION}_harmonyos-next-project.zip"
+          zip -r "${OUT_ZIP}" harmonyos \
+            -x "harmonyos/.hvigor/*" "harmonyos/build/*" "harmonyos/oh_modules/*" "harmonyos/entry/build/*" "harmonyos/entry/oh_modules/*"
+          ls -lh "${OUT_ZIP}"
+          sha256sum "${OUT_ZIP}"
+
+      - name: Upload HarmonyOS NEXT project artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LifeWork-harmonyos-next
+          path: release-harmonyos/*.zip
+          retention-days: 90
+
+  publish-release:
+    name: Publish Multi-Platform GitHub Release
+    needs: [build-windows, build-macos, build-linux, build-harmonyos]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           name: ${{ inputs.release_tag || github.ref_name }}
           generate_release_notes: true
           files: |
-            release-portable/LifeWork.exe
-            release-portable/SHA256SUMS.txt
+            release-assets/*

@@ -1,5 +1,21 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { listen as tauriListen, type EventCallback, type UnlistenFn } from "@tauri-apps/api/event";
+import { isTauriRuntime } from "./runtimePlatform";
+import { invokeWebFallback } from "./webFallback";
+
+function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<T>(cmd, args);
+  }
+  return invokeWebFallback<T>(cmd, args);
+}
+
+function listen<T>(event: string, handler: EventCallback<T>): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return tauriListen<T>(event, handler);
+  }
+  return Promise.resolve(() => {});
+}
 import type { BreakLockConfig } from "./breakSchedule";
 import type {
   ApiConfig,

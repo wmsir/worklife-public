@@ -35,3 +35,12 @@ sidecar/__pycache__/
 **/__pycache__/
 *.pyc
 LifeWorkData/
+
+# HarmonyOS NEXT build caches & synced web dist
+harmonyos/.hvigor/
+harmonyos/build/
+harmonyos/oh_modules/
+harmonyos/entry/build/
+harmonyos/entry/oh_modules/
+harmonyos/entry/src/main/resources/rawfile/dist/*
+!harmonyos/entry/src/main/resources/rawfile/dist/.gitkeep

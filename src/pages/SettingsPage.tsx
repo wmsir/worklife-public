@@ -62,6 +62,7 @@ import type {
   WorkspaceProfile,
 } from "../lib/types";
 import { APP_RELEASE_DATE, APP_VERSION } from "../lib/version";
+import { detectClientPlatform } from "../lib/runtimePlatform";
 import {
   WECHAT_TEMPLATE_FIELDS,
   WECHAT_TEMPLATE_PRESETS,
@@ -766,7 +767,10 @@ export function SettingsPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-bold text-slate-900">LifeWork Studio v{APP_VERSION}</span>
                 <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700">
-                  {draft.portable ? "单文件便携版" : "标准桌面版"}
+                  {draft.portable ? "单文件便携版" : detectClientPlatform().shortBadge}
+                </span>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                  {detectClientPlatform().label}
                 </span>
                 <span className="text-[11px] text-slate-400">发布日期 {APP_RELEASE_DATE}</span>
               </div>
@@ -857,7 +861,11 @@ export function SettingsPage() {
                   className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
                 >
                   <Download className="h-3 w-3" />
-                  <span>下载新版 EXE</span>
+                  <span>
+                    {updateInfo.assetName
+                      ? `下载 ${updateInfo.assetName}`
+                      : detectClientPlatform().downloadButtonLabel}
+                  </span>
                 </button>
               )}
               <button
@@ -873,6 +881,36 @@ export function SettingsPage() {
             </div>
           </div>
         )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/80 px-3.5 py-2 text-[11px] text-slate-600">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-slate-700">全平台客户端支持：</span>
+            <span className="rounded-md bg-white px-2 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200">
+              Windows (.exe 便携版)
+            </span>
+            <span className="rounded-md bg-white px-2 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200">
+              macOS (Apple Silicon / Intel .dmg)
+            </span>
+            <span className="rounded-md bg-white px-2 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200">
+              Linux (.AppImage / .deb / .rpm)
+            </span>
+            <span className="rounded-md bg-white px-2 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200">
+              HarmonyOS NEXT (鸿蒙 PC/平板/手机工程)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void api
+                .openExternalUrl("https://github.com/wmsir/worklife-public/releases")
+                .catch(() => {});
+            }}
+            className="inline-flex items-center gap-1 font-medium text-blue-600 hover:underline"
+          >
+            <span>下载多端客户端</span>
+            <ExternalLink className="h-3 w-3" />
+          </button>
+        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
           <span className="inline-flex items-center gap-1.5">

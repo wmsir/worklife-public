@@ -1,8 +1,15 @@
-# LifeWork Studio — 跨行业插拔式工作与生活管理桌面工作台
+# LifeWork Studio — 跨行业插拔式全平台工作与生活管理工作台
 
-> **生活独立纯净 · 公司配置化插拔 · 每日时间轴统一汇总复盘 · 100% 本地数据主权**
+> **Windows / macOS / Linux / 鸿蒙 HarmonyOS NEXT 多端支持 · 生活独立纯净 · 公司配置化插拔 · 100% 本地数据主权**
 
-**LifeWork Studio** 是基于 **Tauri v2 + React 19 + TypeScript + Rust + Tailwind CSS v4** 打造的轻量级桌面端工作与生活一体化平台，单文件便携版 `LifeWork.exe` 开箱即用（~4.4 MB，免安装、免注册表、支持 U 盘与同步盘便携迁移）。
+**LifeWork Studio** 是基于 **Tauri v2 + React 19 + TypeScript + Rust + Tailwind CSS v4 + ArkTS (HarmonyOS NEXT)** 打造的轻量级多端工作与生活一体化平台：
+
+| 平台 | 发布产物 | 支持架构 / 设备 |
+|---|---|---|
+| **Windows** | `LifeWork.exe`（单文件便携版，免安装/免注册表） | Windows 10 / 11 (x64) |
+| **macOS** | `LifeWork_<ver>_aarch64.dmg` / `LifeWork_<ver>_x64.dmg` | macOS 11+ (Apple Silicon & Intel) |
+| **Linux** | `.AppImage` / `.deb` / `.rpm` | Ubuntu / Debian / Fedora / Deepin / Kylin (x64) |
+| **HarmonyOS NEXT** | `LifeWork_<ver>_harmonyos-next-project.zip`（含已编译前端，DevEco Studio 一键出 `.hap`） | 鸿蒙 PC (`2in1`) / 平板 (`tablet`) / 手机 (`phone`) |
 
 无论你是**互联网研发、运营/市场、财务/行政、销售/商务、自由创作者/设计师，还是专注个人生活自律的学生与居家用户**，都可以通过「**行业场景向导** + **三级插拔式架构**」按需装配属于自己的专属工作台。
 
@@ -76,6 +83,13 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 
 # 打包单文件便携版 Windows EXE
 npm run app:portable
+
+# 打包 macOS (.dmg) / Linux (.AppImage, .deb, .rpm)
+npx tauri build
+
+# 同步前端产物并构建 HarmonyOS NEXT (.hap)
+powershell -ExecutionPolicy Bypass -File ./harmonyos/build-hap.ps1   # Windows
+bash ./harmonyos/build-hap.sh                                         # macOS / Linux
 ```
 
 ---

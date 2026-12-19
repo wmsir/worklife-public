@@ -767,11 +767,18 @@ pub fn build_webdav_url(
 }
 
 fn curl_bin() -> PathBuf {
-    let win_curl = PathBuf::from(r"C:\Windows\System32\curl.exe");
-    if win_curl.exists() {
-        win_curl
-    } else {
-        PathBuf::from("curl.exe")
+    #[cfg(target_os = "windows")]
+    {
+        let win_curl = PathBuf::from(r"C:\Windows\System32\curl.exe");
+        if win_curl.exists() {
+            win_curl
+        } else {
+            PathBuf::from("curl.exe")
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        PathBuf::from("curl")
     }
 }
 
@@ -2163,5 +2170,15 @@ mod tests {
         let slip_res = restore_backup_zip_in_root(&data_root, &evil_zip, Some(&restore_target), |_, _, _| {});
         assert!(slip_res.is_err());
         assert!(!tmp.path().join("evil.txt").exists());
+    }
+
+    #[test]
+    fn test_curl_bin_matches_platform() {
+        let bin = curl_bin();
+        let s = bin.to_string_lossy();
+        #[cfg(target_os = "windows")]
+        assert!(s.to_ascii_lowercase().ends_with("curl.exe"));
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(s, "curl");
     }
 }

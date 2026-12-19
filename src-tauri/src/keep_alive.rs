@@ -156,14 +156,52 @@ pub fn nudge_mouse_keep_alive(force: bool, min_idle_secs: u64) -> MouseNudgeResu
     {
         win32::nudge(force, min_idle_secs)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (force, min_idle_secs);
+        let ok = std::process::Command::new("caffeinate")
+            .args(["-u", "-t", "2"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        MouseNudgeResult {
+            nudged: ok,
+            skipped_active: false,
+            idle_secs: 0,
+            detail: if ok {
+                "已通过 macOS caffeinate -u 触发防休眠用户活跃信号".to_string()
+            } else {
+                "macOS caffeinate 防休眠调用未生效".to_string()
+            },
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (force, min_idle_secs);
+        let ok = std::process::Command::new("xdg-screensaver")
+            .arg("reset")
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        MouseNudgeResult {
+            nudged: ok,
+            skipped_active: false,
+            idle_secs: 0,
+            detail: if ok {
+                "已通过 Linux xdg-screensaver reset 触发防休眠信号".to_string()
+            } else {
+                "Linux 平台未检测到 xdg-screensaver，跳过保活信号".to_string()
+            },
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = (force, min_idle_secs);
         MouseNudgeResult {
             nudged: false,
             skipped_active: false,
             idle_secs: 0,
-            detail: "非 Windows 平台跳过鼠标微调".to_string(),
+            detail: "当前平台跳过防休眠信号".to_string(),
         }
     }
 }

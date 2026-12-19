@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "0.8.0",
+  "description": "LifeWork Studio HarmonyOS NEXT entry HAP module",
+  "main": "",
+  "author": "FWPT.CN (wmsir)",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "dependencies": {}
+}

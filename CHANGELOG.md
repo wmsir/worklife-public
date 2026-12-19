@@ -2,6 +2,24 @@
 
 All notable changes to **LifeWork Studio** are documented in this file.
 
+## [0.8.0] - 2026-12-19 (Multi-Platform Clients: Windows / macOS / Linux / HarmonyOS NEXT)
+
+### Added
+- **macOS Native Desktop Clients (Apple Silicon `aarch64` & Intel `x64`)**:
+  - Official macOS `.dmg` drag-to-Applications installers built in CI (`LifeWork_0.8.0_aarch64.dmg` & `LifeWork_0.8.0_x64.dmg`), targeting macOS 11.0+ with native `icon.icns`.
+  - Native macOS integrations: `$HOME/Documents/LifeWork` default data directory, `caffeinate -u` anti-sleep keep-alive, `pmset displaysleepnow` break-lock workstation lock, native Finder folder opening via `tauri-plugin-opener`, POSIX `curl` WebDAV engine, and POSIX `sh` L3 external plugin sample.
+- **Linux Native Desktop Clients (`x64`)**:
+  - Official Linux `.AppImage`, `.deb`, and `.rpm` packages built on Ubuntu 22.04 for broad glibc compatibility across Ubuntu, Debian, Fedora, Arch, Deepin/UOS, and Kylin.
+  - Native Linux integrations: `$HOME/Documents/LifeWork` default data directory, `loginctl` / `xdg-screensaver` / `gnome-screensaver-command` / `dm-tool` workstation lock, `xdg-screensaver reset` keep-alive, `xdg-open` folder launch, and system `curl` WebDAV sync.
+- **HarmonyOS NEXT Client (鸿蒙 PC `2in1` / 平板 `tablet` / 手机 `phone`)**:
+  - Complete HarmonyOS NEXT API 12 (5.0.0 Stage Model) ArkTS client project under `harmonyos/` (`EntryAbility.ets`, `Index.ets`, `module.json5`, `build-profile.json5`, `build-hap.ps1`, `build-hap.sh`, `harmonyos/README.md`) with native `window.lwHarmonyBridge` JSBridge (device detection, system browser launch, native toast, back navigation).
+  - New **Cross-Platform Offline Web / HarmonyOS Runtime (`src/lib/webFallback.ts` + `src/lib/runtimePlatform.ts`)** enabling LifeWork to run standalone inside HarmonyOS NEXT ArkUI `Web` with full local persistence for Workspaces, Todos, Projects, Focus Pomodoro, Daily Timeline & Review, Habits, Self-Care, Finance, Notes, Connectors, and all 92 offline Toolbox utilities.
+  - CI automatically bundles the ready-to-compile HarmonyOS NEXT project with freshly built frontend assets embedded (`LifeWork_0.8.0_harmonyos-next-project.zip`).
+- **OS-Aware Release Updater & Multi-Platform CI Matrix**:
+  - `check_latest_release` automatically selects the matching download asset for Windows (`.exe`), macOS Apple Silicon (`aarch64.dmg`), macOS Intel (`x64.dmg`), Linux (`.AppImage`/`.deb`/`.rpm`), or HarmonyOS (`harmonyos-next-project.zip`).
+  - Settings page now displays the detected client OS/runtime badge and multi-platform client download strip.
+  - Unified GitHub Actions multi-platform pipeline producing all 4 platform families + combined `SHA256SUMS.txt` on every tagged release.
+
 ## [0.7.0] - 2026-12-19 (FWPT 71-in-1 Offline Toolbox & Multi-Profession Persona Suites — 92 Tools)
 
 ### Added

@@ -71,12 +71,28 @@ pub fn default_data_root() -> String {
     if portable_base().is_some() {
         return PORTABLE_DATA_DIR.to_string();
     }
-    if Path::new("D:\\").exists() {
-        "D:\\LifeWork".to_string()
-    } else {
-        let profile = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Public".to_string());
-        PathBuf::from(profile)
-            .join("Documents")
+    #[cfg(target_os = "windows")]
+    {
+        if Path::new("D:\\").exists() {
+            "D:\\LifeWork".to_string()
+        } else {
+            let profile =
+                std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Public".to_string());
+            PathBuf::from(profile)
+                .join("Documents")
+                .join("LifeWork")
+                .to_string_lossy()
+                .to_string()
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let base = std::env::var("HOME")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("Documents")
             .join("LifeWork")
             .to_string_lossy()
             .to_string()
@@ -233,18 +249,44 @@ mod tests {
 
     #[test]
     fn test_resolve_data_root_relative_and_absolute() {
-        assert_eq!(
-            resolve_data_root_with_base("LifeWorkData", Some(Path::new(r"C:\x"))),
-            PathBuf::from(r"C:\x\LifeWorkData")
-        );
-        assert_eq!(
-            resolve_data_root_with_base(r"D:\LifeWork", Some(Path::new(r"C:\x"))),
-            PathBuf::from(r"D:\LifeWork")
-        );
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(
+                resolve_data_root_with_base("LifeWorkData", Some(Path::new(r"C:\x"))),
+                PathBuf::from(r"C:\x\LifeWorkData")
+            );
+            assert_eq!(
+                resolve_data_root_with_base(r"D:\LifeWork", Some(Path::new(r"C:\x"))),
+                PathBuf::from(r"D:\LifeWork")
+            );
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert_eq!(
+                resolve_data_root_with_base("LifeWorkData", Some(Path::new("/opt/app"))),
+                PathBuf::from("/opt/app/LifeWorkData")
+            );
+            assert_eq!(
+                resolve_data_root_with_base("/home/user/LifeWork", Some(Path::new("/opt/app"))),
+                PathBuf::from("/home/user/LifeWork")
+            );
+        }
         assert_eq!(
             resolve_data_root_with_base("LifeWorkData", None),
             PathBuf::from("LifeWorkData")
         );
+    }
+
+    #[test]
+    fn test_default_data_root_is_platform_aware() {
+        let root = super::default_data_root();
+        assert!(!root.trim().is_empty());
+        assert!(root.contains("LifeWork"));
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(!root.contains("C:\\"));
+            assert!(!root.contains("D:\\"));
+        }
     }
 
     #[test]

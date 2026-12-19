@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "LifeWork Studio 跨行业工作与生活管理鸿蒙客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "LifeWork 工作与生活管理主窗口"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "LifeWork"
+    }
+  ]
+}
