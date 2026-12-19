@@ -100,7 +100,7 @@ jobs:
 
   build-macos:
     name: macOS (${{ matrix.label }})
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -145,6 +145,8 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Build macOS .app bundle
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: npx tauri build --target ${{ matrix.target }} --bundles app
 
       - name: Package macOS .dmg installer
