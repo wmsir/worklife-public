@@ -12,6 +12,31 @@ use crate::store::{atomic_write_json, meta_dir, FILE_LOCK};
 pub struct SavedWindowState {
     pub was_fullscreen: bool,
     pub was_maximized: bool,
+    pub was_minimized: bool,
+    pub was_visible: bool,
+    pub was_focused: bool,
+    pub was_always_on_top: bool,
+    pub prev_foreground_hwnd: Option<isize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreWindowAction {
+    Hide,
+    Minimize,
+    SendToBackground,
+    KeepForeground,
+}
+
+pub fn resolve_restore_action(saved: SavedWindowState) -> RestoreWindowAction {
+    if !saved.was_visible {
+        RestoreWindowAction::Hide
+    } else if saved.was_minimized {
+        RestoreWindowAction::Minimize
+    } else if !saved.was_focused {
+        RestoreWindowAction::SendToBackground
+    } else {
+        RestoreWindowAction::KeepForeground
+    }
 }
 
 #[derive(Default)]
@@ -242,9 +267,74 @@ pub fn save_break_lock_config(
 
 #[cfg(target_os = "windows")]
 mod win32 {
+    pub const SW_SHOWMINNOACTIVE: i32 = 7;
+    pub const HWND_BOTTOM: isize = 1;
+    pub const SWP_NOSIZE: u32 = 0x0001;
+    pub const SWP_NOMOVE: u32 = 0x0002;
+    pub const SWP_NOACTIVATE: u32 = 0x0010;
+    pub const SWP_SHOWWINDOW: u32 = 0x0040;
+
     #[link(name = "user32")]
     unsafe extern "system" {
         pub fn LockWorkStation() -> i32;
+        pub fn GetForegroundWindow() -> isize;
+        pub fn SetForegroundWindow(hwnd: isize) -> i32;
+        pub fn IsWindow(hwnd: isize) -> i32;
+        pub fn IsWindowVisible(hwnd: isize) -> i32;
+        pub fn IsIconic(hwnd: isize) -> i32;
+        pub fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
+        pub fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+
+    pub fn capture_prev_foreground(our_hwnd: Option<isize>) -> Option<isize> {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg == 0 || Some(fg) == our_hwnd {
+            None
+        } else {
+            Some(fg)
+        }
+    }
+
+    pub fn is_iconic(hwnd: isize) -> bool {
+        unsafe { IsIconic(hwnd) != 0 }
+    }
+
+    pub fn is_visible(hwnd: isize) -> bool {
+        unsafe { IsWindowVisible(hwnd) != 0 }
+    }
+
+    pub fn restore_foreground_window(prev_hwnd: Option<isize>) {
+        if let Some(hwnd) = prev_hwnd {
+            unsafe {
+                if IsWindow(hwnd) != 0 && IsWindowVisible(hwnd) != 0 {
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            }
+        }
+    }
+
+    pub fn minimize_no_activate(hwnd: isize) {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        }
+    }
+
+    pub fn send_to_bottom_no_activate(hwnd: isize, show: bool) {
+        let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        if show {
+            flags |= SWP_SHOWWINDOW;
+        }
+        unsafe {
+            let _ = SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, flags);
+        }
     }
 }
 
@@ -265,9 +355,42 @@ pub fn enter_break_lock_window(
         if guard.is_none() {
             let was_fullscreen = win.is_fullscreen().unwrap_or(false);
             let was_maximized = win.is_maximized().unwrap_or(false);
+            #[allow(unused_mut)]
+            let mut was_minimized = win.is_minimized().unwrap_or(false);
+            #[allow(unused_mut)]
+            let mut was_visible = win.is_visible().unwrap_or(true);
+            #[allow(unused_mut)]
+            let mut was_focused = win.is_focused().unwrap_or(false);
+            let was_always_on_top = win.is_always_on_top().unwrap_or(false);
+
+            #[cfg(target_os = "windows")]
+            let prev_foreground_hwnd = {
+                let our_hwnd = win.hwnd().ok().map(|h| h.0 as isize);
+                if let Some(hwnd) = our_hwnd {
+                    if win32::is_iconic(hwnd) {
+                        was_minimized = true;
+                    }
+                    if !win32::is_visible(hwnd) {
+                        was_visible = false;
+                    }
+                }
+                let prev = win32::capture_prev_foreground(our_hwnd);
+                if prev.is_some() {
+                    was_focused = false;
+                }
+                prev
+            };
+            #[cfg(not(target_os = "windows"))]
+            let prev_foreground_hwnd = None;
+
             *guard = Some(SavedWindowState {
                 was_fullscreen,
                 was_maximized,
+                was_minimized,
+                was_visible,
+                was_focused,
+                was_always_on_top,
+                prev_foreground_hwnd,
             });
         }
     }
@@ -296,16 +419,89 @@ pub fn exit_break_lock_window(
     };
 
     if let Some(win) = app.get_webview_window("main") {
+        let state_snapshot = saved.unwrap_or(SavedWindowState {
+            was_fullscreen: false,
+            was_maximized: false,
+            was_minimized: false,
+            was_visible: true,
+            was_focused: true,
+            was_always_on_top: false,
+            prev_foreground_hwnd: None,
+        });
+
+        let action = resolve_restore_action(state_snapshot);
         let _ = win.set_always_on_top(false);
-        let was_fullscreen = saved.map(|s| s.was_fullscreen).unwrap_or(false);
-        let was_maximized = saved.map(|s| s.was_maximized).unwrap_or(false);
-        let _ = win.set_fullscreen(was_fullscreen);
-        if was_maximized {
-            let _ = win.maximize();
+
+        match action {
+            RestoreWindowAction::Hide => {
+                #[cfg(target_os = "windows")]
+                win32::restore_foreground_window(state_snapshot.prev_foreground_hwnd);
+
+                let _ = win.hide();
+                let _ = win.set_fullscreen(state_snapshot.was_fullscreen);
+
+                #[cfg(target_os = "windows")]
+                win32::restore_foreground_window(state_snapshot.prev_foreground_hwnd);
+            }
+            RestoreWindowAction::Minimize => {
+                #[cfg(target_os = "windows")]
+                {
+                    let our_hwnd = win.hwnd().ok().map(|h| h.0 as isize);
+                    win32::restore_foreground_window(state_snapshot.prev_foreground_hwnd);
+                    let _ = win.hide();
+                    let _ = win.set_fullscreen(false);
+                    if let Some(hwnd) = our_hwnd {
+                        win32::minimize_no_activate(hwnd);
+                    } else {
+                        let _ = win.minimize();
+                    }
+                    win32::restore_foreground_window(state_snapshot.prev_foreground_hwnd);
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = win.set_fullscreen(false);
+                    let _ = win.minimize();
+                }
+            }
+            RestoreWindowAction::SendToBackground => {
+                #[cfg(target_os = "windows")]
+                {
+                    let our_hwnd = win.hwnd().ok().map(|h| h.0 as isize);
+                    // Hand foreground focus back to the user's previous app first while we still hold foreground rights
+                    win32::restore_foreground_window(state_snapshot.prev_foreground_hwnd);
+                    let _ = win.hide();
+                    let _ = win.set_fullscreen(state_snapshot.was_fullscreen);
+                    if state_snapshot.was_maximized
+                        && !state_snapshot.was_fullscreen
+                        && !win.is_maximized().unwrap_or(false)
+                    {
+                        let _ = win.maximize();
+                    }
+                    if let Some(hwnd) = our_hwnd {
+                        win32::send_to_bottom_no_activate(hwnd, true);
+                    }
+                    win32::restore_foreground_window(state_snapshot.prev_foreground_hwnd);
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = win.set_fullscreen(state_snapshot.was_fullscreen);
+                    if state_snapshot.was_maximized && !state_snapshot.was_fullscreen {
+                        let _ = win.maximize();
+                    }
+                    let _ = win.minimize();
+                }
+            }
+            RestoreWindowAction::KeepForeground => {
+                let _ = win.set_always_on_top(state_snapshot.was_always_on_top);
+                let _ = win.set_fullscreen(state_snapshot.was_fullscreen);
+                if state_snapshot.was_maximized && !state_snapshot.was_fullscreen {
+                    let _ = win.maximize();
+                }
+            }
         }
     }
 
-    sidecar::emit_app_log(&app, "✅ [定时休息锁屏] 已解除全屏休息界面");
+    sidecar::emit_app_log(&app, "✅ [定时休息锁屏] 已解除全屏休息界面并恢复锁屏前窗口状态");
     Ok(())
 }
 
@@ -362,26 +558,61 @@ mod tests {
     #[test]
     fn test_break_lock_state_lifecycle() {
         let st = BreakLockState::default();
+        let sample = SavedWindowState {
+            was_fullscreen: false,
+            was_maximized: true,
+            was_minimized: false,
+            was_visible: true,
+            was_focused: false,
+            was_always_on_top: false,
+            prev_foreground_hwnd: Some(0x1234),
+        };
         {
             let mut guard = st.0.lock().unwrap();
             assert!(guard.is_none());
-            *guard = Some(SavedWindowState {
-                was_fullscreen: false,
-                was_maximized: true,
-            });
+            *guard = Some(sample);
         }
         {
             let mut guard = st.0.lock().unwrap();
             let taken = guard.take().unwrap();
-            assert_eq!(
-                taken,
-                SavedWindowState {
-                    was_fullscreen: false,
-                    was_maximized: true
-                }
-            );
+            assert_eq!(taken, sample);
             assert!(guard.is_none());
         }
+    }
+
+    #[test]
+    fn test_resolve_restore_action_matrix() {
+        let base = SavedWindowState {
+            was_fullscreen: false,
+            was_maximized: false,
+            was_minimized: false,
+            was_visible: true,
+            was_focused: true,
+            was_always_on_top: false,
+            prev_foreground_hwnd: None,
+        };
+        assert_eq!(resolve_restore_action(base), RestoreWindowAction::KeepForeground);
+        assert_eq!(
+            resolve_restore_action(SavedWindowState { was_focused: false, ..base }),
+            RestoreWindowAction::SendToBackground
+        );
+        assert_eq!(
+            resolve_restore_action(SavedWindowState { was_minimized: true, ..base }),
+            RestoreWindowAction::Minimize
+        );
+        assert_eq!(
+            resolve_restore_action(SavedWindowState { was_visible: false, ..base }),
+            RestoreWindowAction::Hide
+        );
+        assert_eq!(
+            resolve_restore_action(SavedWindowState {
+                was_visible: false,
+                was_minimized: true,
+                was_focused: false,
+                ..base
+            }),
+            RestoreWindowAction::Hide
+        );
     }
 
     #[test]

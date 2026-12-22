@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Calculator,
   CheckCircle2,
@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../lib/api";
 import { formatStrictPolicySummary } from "../lib/breakSchedule";
+import { detectClientPlatform } from "../lib/runtimePlatform";
 import { useFocusStore } from "../store/runtimeStore";
 
 const HEALTH_TIPS = [
@@ -133,6 +134,27 @@ function BreakLockScreen() {
   const holdTimerRef = useRef<number | null>(null);
   const holdStartRef = useRef<number>(0);
   const autoExitTimerRef = useRef<number | null>(null);
+  const exitRequestedRef = useRef(false);
+
+  const exitLockWindowOnce = useCallback(async () => {
+    if (exitRequestedRef.current) return;
+    exitRequestedRef.current = true;
+    if (breakLockEnabled) {
+      await api.exitBreakLockWindow().catch(() => {});
+    }
+  }, [breakLockEnabled]);
+
+  const handleFinishBreak = useCallback(
+    (completed: boolean, infoToast?: string) => {
+      void exitLockWindowOnce().finally(() => {
+        finishBreak(completed);
+        if (infoToast) {
+          toast.info(infoToast);
+        }
+      });
+    },
+    [exitLockWindowOnce, finishBreak],
+  );
 
   const stopHoldUnlock = () => {
     if (holdTimerRef.current !== null) {
@@ -144,6 +166,7 @@ function BreakLockScreen() {
   };
 
   useEffect(() => {
+    exitRequestedRef.current = false;
     if (breakLockEnabled) {
       api.enterBreakLockWindow().catch(() => {});
     }
@@ -161,8 +184,10 @@ function BreakLockScreen() {
         }
         if (st.autoExitOnFinish) {
           autoExitTimerRef.current = window.setTimeout(() => {
-            useFocusStore.getState().finishBreak(true);
-            toast.success("休息结束，已自动恢复工作并重新计时");
+            void exitLockWindowOnce().finally(() => {
+              useFocusStore.getState().finishBreak(true);
+              toast.success("休息结束，已自动恢复工作并重新计时");
+            });
           }, 800);
         }
       }
@@ -178,26 +203,29 @@ function BreakLockScreen() {
         window.clearTimeout(autoExitTimerRef.current);
         autoExitTimerRef.current = null;
       }
-      api.exitBreakLockWindow().catch(() => {});
+      if (!exitRequestedRef.current && breakLockEnabled) {
+        exitRequestedRef.current = true;
+        api.exitBreakLockWindow().catch(() => {});
+      }
     };
-  }, [breakLockEnabled, soundEnabled, tickBreak]);
+  }, [breakLockEnabled, soundEnabled, tickBreak, exitLockWindowOnce]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (breakSecondsLeft <= 0) {
-          finishBreak(true);
+          handleFinishBreak(true);
         } else if (breakStrictMode && strictBlockEsc) {
           e.preventDefault();
           e.stopPropagation();
         } else {
-          finishBreak(false);
+          handleFinishBreak(false);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [breakSecondsLeft, breakStrictMode, strictBlockEsc, finishBreak]);
+  }, [breakSecondsLeft, breakStrictMode, strictBlockEsc, handleFinishBreak]);
 
   const isFinished = breakSecondsLeft <= 0;
   const total = Math.max(1, breakTotalSeconds);
@@ -232,8 +260,7 @@ function BreakLockScreen() {
       setHoldRemainSec(rem);
       if (elapsedMs >= holdDurationMs) {
         stopHoldUnlock();
-        finishBreak(false);
-        toast.info("已紧急跳过本次休息，工作计时器已重置");
+        handleFinishBreak(false, "已紧急跳过本次休息，工作计时器已重置");
       }
     }, 40);
   };
@@ -251,8 +278,7 @@ function BreakLockScreen() {
     const parsed = Number.parseInt(mathAnswerInput.trim(), 10);
     if (parsed === mathChallenge.answer) {
       setMathOpen(false);
-      finishBreak(false);
-      toast.info("算术验证通过，已跳过本次休息并重置计时");
+      handleFinishBreak(false, "算术验证通过，已跳过本次休息并重置计时");
     } else {
       setMathError("结果不正确，已刷新题目，请重新计算");
       setMathChallenge(makeMathChallenge());
@@ -261,12 +287,20 @@ function BreakLockScreen() {
   };
 
   const handleSnoozeClick = () => {
-    const ok = snoozeBreak(snoozeMinutes, true);
-    if (ok) {
-      toast.info(`已推迟 ${snoozeMinutes} 分钟后再次提醒休息`);
-    } else {
+    const st = useFocusStore.getState();
+    const canSnooze = st.maxSnoozePerDay === 0 || st.breakSnoozedToday < st.maxSnoozePerDay;
+    if (!canSnooze) {
       toast.warning(`今日推迟次数已达上限（${maxSnoozePerDay} 次），请完成本次休息`);
+      return;
     }
+    void exitLockWindowOnce().finally(() => {
+      const ok = snoozeBreak(snoozeMinutes, true);
+      if (ok) {
+        toast.info(`已推迟 ${snoozeMinutes} 分钟后再次提醒休息`);
+      } else {
+        toast.warning(`今日推迟次数已达上限（${maxSnoozePerDay} 次），请完成本次休息`);
+      }
+    });
   };
 
   const handleLockOs = async () => {
@@ -417,7 +451,7 @@ function BreakLockScreen() {
         {isFinished ? (
           <button
             type="button"
-            onClick={() => finishBreak(true)}
+            onClick={() => handleFinishBreak(true)}
             className="inline-flex items-center gap-2 rounded-2xl bg-emerald-500 px-8 py-3.5 text-sm font-semibold text-slate-950 shadow-lg transition hover:bg-emerald-400"
           >
             <Unlock className="h-4 w-4" />
@@ -435,7 +469,9 @@ function BreakLockScreen() {
               className="inline-flex items-center gap-2 rounded-2xl border border-white/15 bg-white/10 px-5 py-2.5 text-xs font-medium text-slate-100 transition hover:bg-white/20"
             >
               <Lock className="h-3.5 w-3.5 text-teal-300" />
-              <span>锁定 Windows 电脑</span>
+              <span>
+                {detectClientPlatform().os === "windows" ? "锁定 Windows 电脑" : "锁定电脑屏幕"}
+              </span>
             </button>
 
             {showSnoozeBtn && (
@@ -494,7 +530,7 @@ function BreakLockScreen() {
             ) : (
               <button
                 type="button"
-                onClick={() => finishBreak(false)}
+                onClick={() => handleFinishBreak(false)}
                 className="rounded-2xl border border-white/15 bg-white/10 px-5 py-2.5 text-xs font-medium text-slate-200 transition hover:bg-white/20"
               >
                 提前结束休息

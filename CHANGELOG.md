@@ -2,6 +2,17 @@
 
 All notable changes to **LifeWork Studio** are documented in this file.
 
+## [0.8.1] - 2026-12-22 (Break-Lock Pre-Lock Window Restoration)
+
+### Fixed
+- **Exact Pre-Lock Window & Focus Restoration on Break Exit (`break_lock.rs`, `BreakLockOverlay.tsx`)**:
+  - When exiting the full-screen break lock (via **「提前结束休息」**, **「推迟 X 分钟」**, hold/math emergency unlock, `Esc`, or break completion), LifeWork now restores the exact window state from before the break started without popping up or flashing the LifeWork main window:
+    - If LifeWork was minimized, it returns directly to the taskbar/dock minimized (`SW_SHOWMINNOACTIVE`) and restores foreground focus to your previous application.
+    - If LifeWork was hidden, it hides cleanly and restores focus to your previous application.
+    - If LifeWork was open in the background behind another application (e.g. IDE, browser, office suite), it hands foreground focus back to your previous window (`SetForegroundWindow`) and sinks LifeWork behind open windows (`HWND_BOTTOM` without activation).
+    - If LifeWork itself was your active foreground window before lock, it restores to its original normal/maximized/fullscreen state.
+  - Awaits `exit_break_lock_window` before unmounting the break overlay so the main dashboard never flashes during transition.
+
 ## [0.8.0] - 2026-12-19 (Multi-Platform Clients: Windows / macOS / Linux / HarmonyOS NEXT)
 
 ### Added
