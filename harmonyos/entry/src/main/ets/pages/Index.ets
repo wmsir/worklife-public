@@ -6,7 +6,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const DOMAIN = 0x0000;
 const TAG = 'LifeWorkWeb';
-const APP_VERSION = '0.8.1';
+const APP_VERSION = '0.9.0';
 
 class LifeWorkHarmonyBridge {
   private context: common.UIAbilityContext | undefined;

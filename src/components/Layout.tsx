@@ -47,7 +47,9 @@ import {
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import {
+  countEnabledTopLevelPlugins,
   getVisibleWorkNavItems,
+  isGsPluginEnabled,
   isPersonalOnlyMode,
   isPluginEnabled,
   PLUGIN_ATTENDANCE,
@@ -135,6 +137,8 @@ export function Layout() {
   );
 
   const personalMode = isPersonalOnlyMode(activeWorkspace);
+  const gsPluginEnabled = isGsPluginEnabled(activeWorkspace);
+  const topLevelPluginCount = countEnabledTopLevelPlugins(activeWorkspace);
   const devopsEnabled = isPluginEnabled(activeWorkspace, PLUGIN_DEVOPS);
   const attendanceEnabled = isPluginEnabled(activeWorkspace, PLUGIN_ATTENDANCE);
   const ledgerEnabled = isPluginEnabled(activeWorkspace, PLUGIN_WORK_LEDGER);
@@ -760,18 +764,24 @@ export function Layout() {
                   style={{ backgroundColor: activeWorkspace.color || "#2563eb" }}
                 />
                 <div className="min-w-0">
-                  <div className="truncate font-semibold text-slate-800">
-                    {!personalMode && activeWorkspace.companyName?.trim()
-                      ? activeWorkspace.companyName.trim()
-                      : activeWorkspace.name}
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate font-semibold text-slate-800">
+                      {!personalMode && activeWorkspace.companyName?.trim()
+                        ? activeWorkspace.companyName.trim()
+                        : activeWorkspace.name}
+                    </span>
+                    {gsPluginEnabled && (
+                      <span className="shrink-0 rounded bg-blue-100 px-1.5 py-0 text-[9px] font-bold text-blue-700">
+                        GS
+                      </span>
+                    )}
                   </div>
                   <div className="truncate text-[10px] text-slate-400">
                     {personalMode
                       ? "纯个人生活 · 零工作插件"
-                      : activeWorkspace.companyName?.trim() &&
-                          activeWorkspace.companyName.trim() !== activeWorkspace.name.trim()
-                        ? `${activeWorkspace.name} · ${activeWorkspace.enabledPlugins.length}插件`
-                        : `已启用 ${activeWorkspace.enabledPlugins.length} 个工作插件`}
+                      : gsPluginEnabled
+                        ? `已启用 GS 专属 + ${Math.max(0, topLevelPluginCount - 1)} 通用插件`
+                        : `通用工作台 · ${topLevelPluginCount} 个通用插件`}
                   </div>
                 </div>
               </div>
@@ -1136,7 +1146,7 @@ export function Layout() {
                 <div className="mt-0.5 truncate text-[10px] text-slate-500">
                   {personalMode
                     ? "已隐藏企业模块 · 离线纯净运行"
-                    : "企业插件未启用 · 点击按需插拔"}
+                    : "通用离线模式 · GS 插件未启用"}
                 </div>
               </div>
               <Layers className="h-3.5 w-3.5 shrink-0 text-slate-400" />

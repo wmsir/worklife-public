@@ -32,15 +32,15 @@ import { OnboardingWizardModal } from "../components/OnboardingWizardModal";
 import {
   BUILTIN_PLUGINS,
   FWPT_PRESET_LINKS,
-  PLUGIN_CONNECTORS,
-  PLUGIN_DEVTOOLS,
-  PLUGIN_PERSONA_ACCOUNTING,
-  PLUGIN_PERSONA_DESIGNER,
-  PLUGIN_PERSONA_HR,
-  PLUGIN_PERSONA_OPS,
-  PLUGIN_PERSONA_TEACHER,
-  PLUGIN_WORK_LEDGER,
-  PLUGIN_WORK_WEEKLY,
+  GS_ALL_PLUGIN_IDS,
+  GS_SUB_PLUGINS,
+  GS_SUITE_PLUGIN,
+  PLUGIN_GS_SUITE,
+  UNIVERSAL_BUILTIN_PLUGINS,
+  UNIVERSAL_DEFAULT_PLUGIN_IDS,
+  countEnabledGsSubPlugins,
+  countEnabledTopLevelPlugins,
+  isGsPluginEnabled,
   isPluginEnabled,
 } from "../core/pluginRegistry";
 import { api } from "../lib/api";
@@ -80,18 +80,9 @@ function ModeBadge({ mode }: { mode: WorkspaceMode }) {
 
 const MODE_PRESET_PLUGINS: Record<WorkspaceMode, string[]> = {
   personal: [],
-  generic: [
-    PLUGIN_WORK_LEDGER,
-    PLUGIN_WORK_WEEKLY,
-    PLUGIN_DEVTOOLS,
-    PLUGIN_PERSONA_ACCOUNTING,
-    PLUGIN_PERSONA_DESIGNER,
-    PLUGIN_PERSONA_TEACHER,
-    PLUGIN_PERSONA_OPS,
-    PLUGIN_PERSONA_HR,
-    PLUGIN_CONNECTORS,
-  ],
-  company: BUILTIN_PLUGINS.map((p) => p.id),
+  generic: [...UNIVERSAL_DEFAULT_PLUGIN_IDS],
+  // 新建其他公司档案时默认仅挂载跨行业通用插件，不自动启用 GS 公司专属插件
+  company: [...UNIVERSAL_DEFAULT_PLUGIN_IDS],
 };
 
 export function WorkspacesPage() {
@@ -205,10 +196,16 @@ export function WorkspacesPage() {
     setTogglingPlugin(pluginId);
     try {
       await toggleWorkspacePlugin(inspectedProfile.id, pluginId, nextEnabled);
-      const def = BUILTIN_PLUGINS.find((p) => p.id === pluginId);
-      toast.success(
-        `${def?.shortName || pluginId} 已${nextEnabled ? "启用" : "停用"}`,
-      );
+      if (pluginId === PLUGIN_GS_SUITE) {
+        toast.success(
+          nextEnabled
+            ? "GS 公司专属插件套件已启用（已挂载 DevOps / 考勤 / 保单 / 企微 / 腾讯文档）"
+            : "GS 公司专属插件套件已停用，已卸载全部 GS 菜单与后台保活",
+        );
+      } else {
+        const def = BUILTIN_PLUGINS.find((p) => p.id === pluginId);
+        toast.success(`${def?.shortName || pluginId} 已${nextEnabled ? "启用" : "停用"}`);
+      }
     } catch (e) {
       toast.error(String(e));
     } finally {
@@ -469,27 +466,19 @@ export function WorkspacesPage() {
     }
   };
 
-  const groupedPlugins = useMemo(
+  const groupedUniversalPlugins = useMemo(
     () => [
       {
         key: "work-core",
-        title: "通用工作底座（跨公司适用）",
-        items: BUILTIN_PLUGINS.filter((p) => p.category === "work-core"),
+        title: "通用工作底座与跨公司连接器（全行业适用）",
+        items: UNIVERSAL_BUILTIN_PLUGINS.filter(
+          (p) => p.category === "work-core" || p.category === "integration",
+        ),
       },
       {
         key: "persona-pack",
         title: "职业人群百宝箱套件（程序员 / 会计 / 设计师 / 老师 / 运营 / HR 按需插拔）",
-        items: BUILTIN_PLUGINS.filter((p) => p.category === "persona-pack"),
-      },
-      {
-        key: "company-pack",
-        title: "企业业务适配器（按公司特性插拔）",
-        items: BUILTIN_PLUGINS.filter((p) => p.category === "company-pack"),
-      },
-      {
-        key: "integration",
-        title: "协作与通知连接器",
-        items: BUILTIN_PLUGINS.filter((p) => p.category === "integration"),
+        items: UNIVERSAL_BUILTIN_PLUGINS.filter((p) => p.category === "persona-pack"),
       },
     ],
     [],
@@ -600,11 +589,22 @@ export function WorkspacesPage() {
                 </p>
 
                 <div className="lw-nums mt-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                  <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
-                    {prof.mode === "personal"
-                      ? "纯生活 · 零工作插件"
-                      : `已启用 ${prof.enabledPlugins.length} 个插件`}
-                  </span>
+                  {prof.mode === "personal" ? (
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+                      纯生活 · 零工作插件
+                    </span>
+                  ) : (
+                    <>
+                      {isGsPluginEnabled(prof) && (
+                        <span className="rounded-md bg-blue-100 px-2 py-0.5 font-semibold text-blue-700">
+                          GS 专属插件 ({countEnabledGsSubPlugins(prof)}/{GS_SUB_PLUGINS.length})
+                        </span>
+                      )}
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+                        通用插件 {countEnabledTopLevelPlugins(prof) - (isGsPluginEnabled(prof) ? 1 : 0)} 项
+                      </span>
+                    </>
+                  )}
                   {(prof.customLinks?.length ?? 0) > 0 && (
                     <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-indigo-700">
                       {prof.customLinks.length} 个快捷入口
@@ -698,19 +698,27 @@ export function WorkspacesPage() {
             </div>
             {inspectedProfile.mode !== "personal" && (
               <div className="flex flex-wrap items-center gap-2">
-                {inspectedProfile.enabledPlugins.length < BUILTIN_PLUGINS.length && (
+                {UNIVERSAL_DEFAULT_PLUGIN_IDS.some(
+                  (id) => !isPluginEnabled(inspectedProfile, id),
+                ) && (
                   <button
                     type="button"
                     disabled={savingProfile}
                     onClick={async () => {
                       setSavingProfile(true);
                       try {
+                        const merged = Array.from(
+                          new Set([
+                            ...inspectedProfile.enabledPlugins,
+                            ...UNIVERSAL_DEFAULT_PLUGIN_IDS,
+                          ]),
+                        );
                         await upsertWorkspace({
                           ...inspectedProfile,
-                          enabledPlugins: BUILTIN_PLUGINS.map((p) => p.id),
+                          enabledPlugins: merged,
                         });
                         toast.success(
-                          `已为「${inspectedProfile.companyName || inspectedProfile.name}」一键启用全部 ${BUILTIN_PLUGINS.length} 个企业与效率插件`,
+                          `已为「${inspectedProfile.companyName || inspectedProfile.name}」启用全部通用办公与职业套件`,
                         );
                       } catch (e) {
                         toast.error(String(e));
@@ -721,7 +729,7 @@ export function WorkspacesPage() {
                     className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
                   >
                     <ShieldCheck className="h-3.5 w-3.5" />
-                    <span>一键启用全部企业插件</span>
+                    <span>启用全部通用插件</span>
                   </button>
                 )}
                 <button
@@ -742,7 +750,187 @@ export function WorkspacesPage() {
             </div>
           ) : (
             <div className="space-y-5">
-              {groupedPlugins.map((grp) => (
+              {/* 公司专属插件总开关：GS 企业插件套件 */}
+              {(() => {
+                const gsEnabled = isGsPluginEnabled(inspectedProfile);
+                const gsSubCount = countEnabledGsSubPlugins(inspectedProfile);
+                const gsBusy = togglingPlugin === PLUGIN_GS_SUITE;
+                return (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-600">
+                        公司专属插件（按公司决定是否启用，其他公司可保持关闭）
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        总开关控制全部 GS 定制菜单、设置项与后台心跳
+                      </span>
+                    </div>
+
+                    <div
+                      className={`rounded-2xl border p-4 transition ${
+                        gsEnabled
+                          ? "border-blue-300 bg-gradient-to-br from-blue-50/60 via-white to-indigo-50/30 shadow-2xs"
+                          : "border-slate-200 bg-slate-50/50"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-4">
+                        <div className="flex min-w-0 items-start gap-3">
+                          <div
+                            className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl font-bold text-xs ${
+                              gsEnabled
+                                ? "bg-blue-600 text-white shadow-xs"
+                                : "bg-slate-200 text-slate-600"
+                            }`}
+                          >
+                            GS
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-bold text-slate-900">
+                                {GS_SUITE_PLUGIN.name}
+                              </span>
+                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                仅 GS 公司专属
+                              </span>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  gsEnabled
+                                    ? "bg-emerald-100 text-emerald-700"
+                                    : "bg-slate-200 text-slate-600"
+                                }`}
+                              >
+                                {gsEnabled
+                                  ? `已启用 (${gsSubCount}/${GS_SUB_PLUGINS.length} 子模块)`
+                                  : "已停用（零侵入）"}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                              {GS_SUITE_PLUGIN.description}
+                            </p>
+                            {!gsEnabled && (
+                              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-medium text-slate-400">
+                                  包含模块：
+                                </span>
+                                {GS_SUB_PLUGINS.map((sub) => (
+                                  <span
+                                    key={sub.id}
+                                    className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] text-slate-500"
+                                  >
+                                    {sub.shortName}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={gsBusy}
+                          onClick={() => void handleTogglePlugin(PLUGIN_GS_SUITE, !gsEnabled)}
+                          aria-pressed={gsEnabled}
+                          aria-label="切换 GS 公司专属插件套件总开关"
+                          className={`relative mt-1 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                            gsEnabled ? "bg-blue-600" : "bg-slate-300"
+                          } disabled:opacity-50`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                              gsEnabled ? "translate-x-6" : "translate-x-1"
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      {gsEnabled && (
+                        <div className="mt-4 border-t border-blue-100 pt-3.5">
+                          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                            <span className="font-semibold text-slate-700">
+                              GS 专属子模块细粒度开关（关闭全部子模块将自动停用 GS 插件）
+                            </span>
+                            {gsSubCount < GS_SUB_PLUGINS.length && (
+                              <button
+                                type="button"
+                                disabled={gsBusy}
+                                onClick={() => void handleTogglePlugin(PLUGIN_GS_SUITE, true)}
+                                className="font-medium text-blue-600 hover:underline disabled:opacity-50"
+                              >
+                                一键开启全部 5 项 GS 模块
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+                            {GS_SUB_PLUGINS.map((def) => {
+                              const subEnabled = isPluginEnabled(inspectedProfile, def.id);
+                              const subBusy = togglingPlugin === def.id;
+                              const SubIcon = def.icon;
+                              return (
+                                <div
+                                  key={def.id}
+                                  className={`flex items-start justify-between gap-3 rounded-xl border p-3 transition ${
+                                    subEnabled
+                                      ? "border-blue-200 bg-white"
+                                      : "border-slate-200 bg-slate-50/70 opacity-75"
+                                  }`}
+                                >
+                                  <div className="flex min-w-0 items-start gap-2.5">
+                                    <div
+                                      className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                                        subEnabled
+                                          ? "bg-blue-50 text-blue-600"
+                                          : "bg-slate-200/80 text-slate-500"
+                                      }`}
+                                    >
+                                      <SubIcon className="h-4 w-4" />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-semibold text-slate-900">
+                                        {def.name}
+                                      </div>
+                                      <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                                        {def.description}
+                                      </p>
+                                      <div className="mt-1.5 flex flex-wrap gap-1">
+                                        {def.slots.map((slot) => (
+                                          <span
+                                            key={slot}
+                                            className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-500"
+                                          >
+                                            {slot}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={subBusy}
+                                    onClick={() => void handleTogglePlugin(def.id, !subEnabled)}
+                                    aria-pressed={subEnabled}
+                                    className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                                      subEnabled ? "bg-blue-600" : "bg-slate-300"
+                                    } disabled:opacity-50`}
+                                  >
+                                    <span
+                                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                                        subEnabled ? "translate-x-5" : "translate-x-0.5"
+                                      }`}
+                                    />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* 跨行业通用插件与职业百宝箱套件 */}
+              {groupedUniversalPlugins.map((grp) => (
                 <div key={grp.key} className="space-y-2.5">
                   <div className="text-xs font-semibold text-slate-600">{grp.title}</div>
                   <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
@@ -774,11 +962,6 @@ export function WorkspacesPage() {
                                 <span className="text-xs font-semibold text-slate-900">
                                   {def.name}
                                 </span>
-                                {def.companySpecific && (
-                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
-                                    企业专属
-                                  </span>
-                                )}
                               </div>
                               <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
                                 {def.description}
@@ -1148,6 +1331,34 @@ export function WorkspacesPage() {
                 </label>
               </div>
 
+              {editDraft.mode !== "personal" && (
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <input
+                    type="checkbox"
+                    checked={editDraft.enabledPlugins.includes(PLUGIN_GS_SUITE)}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      const nextPlugins = checked
+                        ? Array.from(new Set([...editDraft.enabledPlugins, ...GS_ALL_PLUGIN_IDS]))
+                        : editDraft.enabledPlugins.filter((id) => !GS_ALL_PLUGIN_IDS.includes(id));
+                      setEditDraft({ ...editDraft, enabledPlugins: nextPlugins });
+                    }}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <div>
+                    <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                      <span>启用 GS 公司专属插件套件</span>
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                        仅 GS 公司使用
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      包含 GS DevOps 研发工时/MR、考勤加班费、保险保单工具、企微内网推送与腾讯文档；非 GS 公司建议保持关闭。
+                    </div>
+                  </div>
+                </label>
+              )}
+
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <label className="block">
                   <span className="font-medium text-slate-700">上班时间</span>
@@ -1167,21 +1378,23 @@ export function WorkspacesPage() {
                     className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs"
                   />
                 </label>
-                <label className="block">
-                  <span className="font-medium text-slate-700">研发工时目标%</span>
-                  <input
-                    type="number"
-                    min={10}
-                    max={90}
-                    step={5}
-                    value={Math.round((editDraft.rdRatioTarget ?? 0.7) * 100)}
-                    onChange={(e) => {
-                      const pct = Math.max(10, Math.min(90, Number(e.target.value) || 70));
-                      setEditDraft({ ...editDraft, rdRatioTarget: pct / 100 });
-                    }}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs"
-                  />
-                </label>
+                {editDraft.enabledPlugins.includes(PLUGIN_GS_SUITE) && (
+                  <label className="block">
+                    <span className="font-medium text-slate-700">研发工时目标%</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={90}
+                      step={5}
+                      value={Math.round((editDraft.rdRatioTarget ?? 0.7) * 100)}
+                      onChange={(e) => {
+                        const pct = Math.max(10, Math.min(90, Number(e.target.value) || 70));
+                        setEditDraft({ ...editDraft, rdRatioTarget: pct / 100 });
+                      }}
+                      className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </label>
+                )}
                 <label className="block">
                   <span className="font-medium text-slate-700">主题色</span>
                   <input

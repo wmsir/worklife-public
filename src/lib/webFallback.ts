@@ -1,4 +1,10 @@
 import { DEFAULT_BREAK_LOCK_CONFIG, type BreakLockConfig } from "./breakSchedule";
+import {
+  GS_SUB_PLUGIN_IDS,
+  isGsSubPlugin,
+  PLUGIN_GS_SUITE,
+  UNIVERSAL_DEFAULT_PLUGIN_IDS,
+} from "../core/pluginRegistry";
 import { detectClientPlatform, isHarmonyRuntime } from "./runtimePlatform";
 import { APP_VERSION } from "./version";
 import type {
@@ -109,19 +115,19 @@ function buildDefaultState(): LocalStoreState {
   const storageRoot = isHarmonyRuntime() ? "HarmonyOS/AppSandbox/LifeWork" : "Browser/LocalStorage/LifeWork";
 
   const defaultWorkspaces: WorkspaceRegistryState = {
-    schemaVersion: 4,
+    schemaVersion: 5,
     activeWorkspaceId: "generic-work",
     profiles: [
       {
-        id: "personal-life",
-        name: "纯个人生活空间",
-        companyName: "个人空间",
+        id: "personal",
+        name: "纯个人生活模式",
+        companyName: "",
         description: "专注生活日程、番茄专注、身心修整、财务记账与 92 款离线百宝箱。",
         mode: "personal",
         icon: "Home",
-        color: "#10b981",
-        enabledPlugins: ["builtin.toolbox.fwpt", "builtin.toolbox.persona_packs"],
-        navGroupTitle: "个人工作与生活",
+        color: "#ec4899",
+        enabledPlugins: [],
+        navGroupTitle: "",
         customLinks: [],
         workStartTime: "09:00",
         workEndTime: "18:00",
@@ -132,19 +138,14 @@ function buildDefaultState(): LocalStoreState {
       },
       {
         id: "generic-work",
-        name: "通用工作空间",
-        companyName: "我的公司 / 团队",
-        description: "适用于全行业与跨终端（Windows / macOS / Linux / 鸿蒙）的通用任务台账、周报、专注与百宝箱。",
+        name: "通用职场模式",
+        companyName: "通用工作空间",
+        description: "适用于非 GS 的全行业与跨终端（Windows / macOS / Linux / 鸿蒙）通用工作台，GS 公司专属插件默认关闭。",
         mode: "generic",
         icon: "Briefcase",
-        color: "#2563eb",
-        enabledPlugins: [
-          "builtin.work.ledger",
-          "builtin.work.weekly",
-          "builtin.toolbox.fwpt",
-          "builtin.toolbox.persona_packs",
-        ],
-        navGroupTitle: "工作模块",
+        color: "#0ea5e9",
+        enabledPlugins: [...UNIVERSAL_DEFAULT_PLUGIN_IDS],
+        navGroupTitle: "工作",
         customLinks: [],
         workStartTime: "09:00",
         workEndTime: "17:30",
@@ -598,13 +599,34 @@ export async function invokeWebFallback<T>(
     }
     case "toggle_workspace_plugin": {
       const profileId = String(args.profileId ?? "");
-      const pluginId = String(args.pluginId ?? "");
+      const pluginId = String(args.pluginId ?? "").trim();
       const enabled = Boolean(args.enabled);
       const prof = state.workspaces.profiles.find((p) => p.id === profileId);
-      if (prof) {
+      if (prof && prof.mode !== "personal") {
         const set = new Set(prof.enabledPlugins);
-        if (enabled) set.add(pluginId);
-        else set.delete(pluginId);
+        if (pluginId === PLUGIN_GS_SUITE) {
+          if (enabled) {
+            set.add(PLUGIN_GS_SUITE);
+            for (const sub of GS_SUB_PLUGIN_IDS) set.add(sub);
+          } else {
+            set.delete(PLUGIN_GS_SUITE);
+            for (const sub of GS_SUB_PLUGIN_IDS) set.delete(sub);
+          }
+        } else if (isGsSubPlugin(pluginId)) {
+          if (enabled) {
+            set.add(PLUGIN_GS_SUITE);
+            set.add(pluginId);
+          } else {
+            set.delete(pluginId);
+            if (!GS_SUB_PLUGIN_IDS.some((sub) => set.has(sub))) {
+              set.delete(PLUGIN_GS_SUITE);
+            }
+          }
+        } else if (enabled) {
+          set.add(pluginId);
+        } else {
+          set.delete(pluginId);
+        }
         prof.enabledPlugins = [...set];
         prof.updatedAt = nowIso();
         saveStore(state);

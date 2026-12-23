@@ -34,8 +34,16 @@ import { confirmDialog } from "../components/ConfirmDialog";
 import { OnboardingWizardModal } from "../components/OnboardingWizardModal";
 import { WechatPreviewCard } from "../components/WechatPreviewCard";
 import {
-  BUILTIN_PLUGINS,
+  GS_SUB_PLUGINS,
+  GS_SUITE_PLUGIN,
   PLUGIN_ATTENDANCE,
+  PLUGIN_DEVOPS,
+  PLUGIN_GS_SUITE,
+  PLUGIN_WECHAT_NOTIFY,
+  UNIVERSAL_BUILTIN_PLUGINS,
+  UNIVERSAL_DEFAULT_PLUGIN_IDS,
+  countEnabledGsSubPlugins,
+  isGsPluginEnabled,
   isPersonalOnlyMode,
   isPluginEnabled,
 } from "../core/pluginRegistry";
@@ -603,21 +611,24 @@ export function SettingsPage() {
         JSON.stringify(saved.worktime.branch_default_reviewers ?? {}, null, 2),
       );
       setProjectsText((saved.worktime.branch_projects ?? []).join("\n"));
-      await api.wtRestart();
-
-      if (saved.cookies.length > 0) {
-        try {
-          const who = await api.whoami();
-          setUser(who);
-        } catch (err) {
-          pushLog(`⚠️ 重启后校验登录态失败（Cookie 可能已过期）: ${String(err)}`);
+      if (devopsEnabled) {
+        await api.wtRestart();
+        if (saved.cookies.length > 0) {
+          try {
+            const who = await api.whoami();
+            setUser(who);
+          } catch (err) {
+            pushLog(`⚠️ 重启后校验登录态失败（Cookie 可能已过期）: ${String(err)}`);
+          }
         }
       }
 
-      try {
-        await wtCall("__set_wechat_config", { cfg: saved.worktime.wechat_config });
-      } catch {
-        // Ignore if sidecar isn't ready for optional push config sync
+      if (wechatEnabled) {
+        try {
+          await wtCall("__set_wechat_config", { cfg: saved.worktime.wechat_config });
+        } catch {
+          // Ignore if sidecar isn't ready for optional push config sync
+        }
       }
 
       toast.success("设置已保存并已立即生效");
@@ -716,15 +727,24 @@ export function SettingsPage() {
     }
   };
 
-  const handleEnableAllEnterprisePlugins = async () => {
+  const gsEnabled = isGsPluginEnabled(activeWorkspace);
+  const gsSubCount = countEnabledGsSubPlugins(activeWorkspace);
+  const devopsEnabled = isPluginEnabled(activeWorkspace, PLUGIN_DEVOPS);
+  const attendanceEnabled = isPluginEnabled(activeWorkspace, PLUGIN_ATTENDANCE);
+  const wechatEnabled = isPluginEnabled(activeWorkspace, PLUGIN_WECHAT_NOTIFY);
+
+  const handleEnableAllUniversalPlugins = async () => {
     if (!activeWorkspace) return;
     setSavingCompany(true);
     try {
+      const merged = Array.from(
+        new Set([...activeWorkspace.enabledPlugins, ...UNIVERSAL_DEFAULT_PLUGIN_IDS]),
+      );
       await upsertWorkspace({
         ...activeWorkspace,
-        enabledPlugins: BUILTIN_PLUGINS.map((p) => p.id),
+        enabledPlugins: merged,
       });
-      toast.success(`已一键启用全部 ${BUILTIN_PLUGINS.length} 项企业与效率功能，原有配置完整保留`);
+      toast.success("已启用全部跨行业通用工作与职业百宝箱插件");
     } catch (e) {
       toast.error(`启用失败: ${String(e)}`);
     } finally {
@@ -1042,7 +1062,7 @@ export function SettingsPage() {
                   )}
                 </div>
                 <p className="mt-0.5 text-[11px] text-slate-500">
-                  自由配置公司名称、工作空间显示名、侧栏菜单分组名、标准上下班时间与研运工时目标比；所有原有 DevOps / 考勤 / 保单 / 企微 / 腾讯文档配置按工作空间独立保存、无缝兼容。
+                  自由配置公司名称、工作空间显示名、侧栏菜单分组名与标准作息；通过下方「GS 公司专属插件」开关决定是否挂载 GS 内部业务功能，其他公司关闭即可纯净使用。
                 </p>
               </div>
             </div>
@@ -1165,7 +1185,11 @@ export function SettingsPage() {
                 </label>
               </div>
 
-              <div className="grid grid-cols-2 gap-3.5 md:grid-cols-4">
+              <div
+                className={`grid grid-cols-2 gap-3.5 ${
+                  devopsEnabled ? "md:grid-cols-4" : "md:grid-cols-3"
+                }`}
+              >
                 <label className="block">
                   <span className="text-xs font-medium text-slate-700">标准上班时间</span>
                   <input
@@ -1188,24 +1212,26 @@ export function SettingsPage() {
                     className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
                   />
                 </label>
-                <label className="block">
-                  <span className="text-xs font-medium text-slate-700">
-                    研发工时目标比（当前 {Math.round((companyDraft.rdRatioTarget ?? 0.7) * 100)}%:
-                    {100 - Math.round((companyDraft.rdRatioTarget ?? 0.7) * 100)}%）
-                  </span>
-                  <input
-                    type="number"
-                    min={10}
-                    max={90}
-                    step={5}
-                    value={Math.round((companyDraft.rdRatioTarget ?? 0.7) * 100)}
-                    onChange={(e) => {
-                      const pct = Math.max(10, Math.min(90, Number(e.target.value) || 70));
-                      setCompanyDraft({ ...companyDraft, rdRatioTarget: pct / 100 });
-                    }}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-                  />
-                </label>
+                {devopsEnabled && (
+                  <label className="block">
+                    <span className="text-xs font-medium text-slate-700">
+                      研发工时目标比（当前 {Math.round((companyDraft.rdRatioTarget ?? 0.7) * 100)}%:
+                      {100 - Math.round((companyDraft.rdRatioTarget ?? 0.7) * 100)}%）
+                    </span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={90}
+                      step={5}
+                      value={Math.round((companyDraft.rdRatioTarget ?? 0.7) * 100)}
+                      onChange={(e) => {
+                        const pct = Math.max(10, Math.min(90, Number(e.target.value) || 70));
+                        setCompanyDraft({ ...companyDraft, rdRatioTarget: pct / 100 });
+                      }}
+                      className="mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 font-mono text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
+                    />
+                  </label>
+                )}
                 <label className="block">
                   <span className="text-xs font-medium text-slate-700">空间标识色</span>
                   <div className="mt-1 flex items-center gap-2">
@@ -1235,26 +1261,106 @@ export function SettingsPage() {
                 />
               </label>
 
-              {/* 当前空间已启用企业能力快速核对与一键恢复 */}
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
+              {/* GS 公司专属插件独立总开关 + 通用插件快速开关 */}
+              <div className="space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition ${
+                    gsEnabled
+                      ? "border-blue-200 bg-blue-50/60"
+                      : "border-slate-200 bg-white"
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold ${
+                        gsEnabled
+                          ? "bg-blue-600 text-white"
+                          : "bg-slate-200 text-slate-600"
+                      }`}
+                    >
+                      GS
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-900">
+                        <span>{GS_SUITE_PLUGIN.name}</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            gsEnabled
+                              ? "bg-emerald-100 text-emerald-700"
+                              : "bg-slate-100 text-slate-500"
+                          }`}
+                        >
+                          {gsEnabled
+                            ? `已启用 (${gsSubCount}/${GS_SUB_PLUGINS.length} 子模块)`
+                            : "已关闭 · 适合其他公司"}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        一键控制 GS 专属 DevOps、考勤加班费、保险保单工具、企微推送与腾讯文档
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={togglingPluginId === PLUGIN_GS_SUITE}
+                    onClick={async () => {
+                      setTogglingPluginId(PLUGIN_GS_SUITE);
+                      try {
+                        await toggleWorkspacePlugin(
+                          activeWorkspace.id,
+                          PLUGIN_GS_SUITE,
+                          !gsEnabled,
+                        );
+                        toast.success(
+                          !gsEnabled
+                            ? "GS 公司专属插件已启用"
+                            : "GS 公司专属插件已关闭，相关菜单与配置已隐藏",
+                        );
+                      } catch (err) {
+                        toast.error(String(err));
+                      } finally {
+                        setTogglingPluginId(null);
+                      }
+                    }}
+                    aria-pressed={gsEnabled}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                      gsEnabled ? "bg-blue-600" : "bg-slate-300"
+                    } disabled:opacity-50`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                        gsEnabled ? "translate-x-6" : "translate-x-1"
+                      }`}
+                    />
+                  </button>
+                </div>
+
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold text-slate-700">
-                    当前公司已挂载模块（{activeWorkspace.enabledPlugins.length}/{BUILTIN_PLUGINS.length}，点击即可开关）
+                    跨行业通用模块与职业套件（
+                    {
+                      UNIVERSAL_BUILTIN_PLUGINS.filter((p) =>
+                        isPluginEnabled(activeWorkspace, p.id),
+                      ).length
+                    }
+                    /{UNIVERSAL_BUILTIN_PLUGINS.length}，点击即可开关）
                   </span>
-                  {activeWorkspace.enabledPlugins.length < BUILTIN_PLUGINS.length && (
+                  {UNIVERSAL_DEFAULT_PLUGIN_IDS.some(
+                    (id) => !isPluginEnabled(activeWorkspace, id),
+                  ) && (
                     <button
                       type="button"
                       disabled={savingCompany}
-                      onClick={() => void handleEnableAllEnterprisePlugins()}
+                      onClick={() => void handleEnableAllUniversalPlugins()}
                       className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                     >
                       <ShieldCheck className="h-3 w-3" />
-                      <span>一键启用全部企业功能</span>
+                      <span>启用全部通用模块</span>
                     </button>
                   )}
                 </div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {BUILTIN_PLUGINS.map((plug) => {
+                <div className="flex flex-wrap gap-1.5">
+                  {UNIVERSAL_BUILTIN_PLUGINS.map((plug) => {
                     const enabled = isPluginEnabled(activeWorkspace, plug.id);
                     const busy = togglingPluginId === plug.id;
                     return (
@@ -1301,7 +1407,11 @@ export function SettingsPage() {
                   className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
                 >
                   <Clock className="h-3.5 w-3.5" />
-                  <span>保存并同步作息到休息锁屏/考勤</span>
+                  <span>
+                    {attendanceEnabled
+                      ? "保存并同步作息到休息锁屏/考勤"
+                      : "保存并同步作息到休息锁屏"}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1326,18 +1436,22 @@ export function SettingsPage() {
         <div>
           <h1 className="text-xl font-bold text-gray-900">系统设置</h1>
           <p className="mt-0.5 text-xs text-gray-500">
-            配置离线台账存储目录、DevOps 服务参数、Git 默认仓库及企业微信通知。
+            {devopsEnabled || wechatEnabled
+              ? "配置离线台账存储目录、GS DevOps 服务参数、Git 默认仓库及企业微信通知。"
+              : "配置离线数据根目录、护眼休息锁屏与本地工作区基础参数。"}
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleImportOldConfig}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50"
-          >
-            <Import className="h-3.5 w-3.5 text-blue-600" />
-            <span>从旧 worktime config.json 导入</span>
-          </button>
+          {(devopsEnabled || wechatEnabled) && (
+            <button
+              type="button"
+              onClick={handleImportOldConfig}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50"
+            >
+              <Import className="h-3.5 w-3.5 text-blue-600" />
+              <span>从旧 worktime config.json 导入</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={saving}
@@ -1349,7 +1463,7 @@ export function SettingsPage() {
             ) : (
               <Save className="h-3.5 w-3.5" />
             )}
-            <span>{saving ? "保存并重启中..." : "保存设置"}</span>
+            <span>{saving ? "保存中..." : "保存设置"}</span>
           </button>
         </div>
       </div>
@@ -2115,15 +2229,23 @@ export function SettingsPage() {
             实际路径：{draft.dataRootResolved}
           </div>
         )}
-        <div className="mt-2 text-[11px] text-gray-400">
-          当前已缓存 DevOps Cookie 数量：{draft.cookies.length} 条
-        </div>
+        {devopsEnabled && (
+          <div className="mt-2 text-[11px] text-gray-400">
+            当前已缓存 GS DevOps Cookie 数量：{draft.cookies.length} 条
+          </div>
+        )}
       </section>
 
-      {/* DevOps 与 Git 分支配置 */}
+      {/* GS DevOps 与 Git 分支配置（仅启用 GS DevOps 子模块时展示） */}
+      {devopsEnabled && (
       <section className="rounded-2xl border border-gray-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-gray-900">DevOps 与 Git 默认配置</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold text-gray-900">GS DevOps 与 Git 默认配置</h2>
+            <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
+              GS 插件
+            </span>
+          </div>
           <button
             type="button"
             onClick={() => navigate("/api-config")}
@@ -2229,12 +2351,19 @@ export function SettingsPage() {
           </label>
         </div>
       </section>
+      )}
 
-      {/* 企业微信通知配置 */}
+      {/* GS 企业微信通知配置（仅启用 GS 企微通知子模块时展示） */}
+      {wechatEnabled && (
       <section className="rounded-2xl border border-gray-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-gray-900">企业微信推送配置</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-gray-900">GS 企业微信推送配置</h2>
+              <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
+                GS 插件
+              </span>
+            </div>
             <p className="mt-0.5 text-xs text-gray-500">
               支持内网 WebService 私聊通知与群机器人 Webhook 两种模式。
             </p>
@@ -2491,6 +2620,44 @@ export function SettingsPage() {
           })}
         </div>
       </section>
+      )}
+
+      {!gsEnabled && activeWorkspace && !isPersonalOnlyMode(activeWorkspace) && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 px-5 py-4 text-xs">
+          <div className="flex items-center gap-2.5 text-slate-600">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-[11px] font-bold text-slate-600">
+              GS
+            </span>
+            <div>
+              <div className="font-semibold text-slate-800">
+                GS 公司专属配置项（DevOps / Git / 企业微信内网推送）已自动隐藏
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500">
+                当前工作空间未启用「GS 公司专属插件」，其他公司可保持关闭以享受纯净通用配置。
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={togglingPluginId === PLUGIN_GS_SUITE}
+            onClick={async () => {
+              setTogglingPluginId(PLUGIN_GS_SUITE);
+              try {
+                await toggleWorkspacePlugin(activeWorkspace.id, PLUGIN_GS_SUITE, true);
+                toast.success("已启用 GS 公司专属插件，相关配置项已展开");
+              } catch (err) {
+                toast.error(String(err));
+              } finally {
+                setTogglingPluginId(null);
+              }
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-blue-200 bg-white px-3.5 py-2 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+          >
+            <Building2 className="h-3.5 w-3.5" />
+            <span>启用 GS 专属插件</span>
+          </button>
+        </section>
+      )}
     </div>
   );
 }

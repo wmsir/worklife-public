@@ -6,6 +6,7 @@ import { ConfirmDialogHost } from "./components/ConfirmDialog";
 import { BreakLockOverlay } from "./components/BreakLockOverlay";
 import { Layout } from "./components/Layout";
 import { ONBOARDING_DONE_KEY, OnboardingWizardModal } from "./components/OnboardingWizardModal";
+import { PluginRouteGuard } from "./components/PluginRouteGuard";
 import {
   api,
   onAttendanceMissAlert,
@@ -19,7 +20,12 @@ import {
 import {
   isPluginEnabled,
   PLUGIN_ATTENDANCE,
+  PLUGIN_CONNECTORS,
   PLUGIN_DEVOPS,
+  PLUGIN_INSURANCE_POLICY,
+  PLUGIN_TENCENT_DOCS,
+  PLUGIN_WORK_LEDGER,
+  PLUGIN_WORK_WEEKLY,
 } from "./core/pluginRegistry";
 import { TodayPage } from "./pages/TodayPage";
 import { useAppStore } from "./store/appStore";
@@ -386,8 +392,8 @@ export default function App() {
           (p) =>
             !p.builtin ||
             (p.id === "enterprise-default" &&
-              (p.companyName !== "企业研发工作台" ||
-                p.name !== "默认企业工作空间" ||
+              (!["企业研发工作台", "GS"].includes(p.companyName) ||
+                !["默认企业工作空间", "GS 企业工作空间"].includes(p.name) ||
                 (p.customLinks?.length ?? 0) > 0)),
         )),
   );
@@ -427,27 +433,139 @@ export default function App() {
             <Route path="templates" element={<TemplatesPage />} />
             <Route path="tools" element={<ToolboxPage />} />
             <Route path="project/:id" element={<ProjectPage />} />
-            <Route path="work/overview" element={<WorkOverviewPage />} />
-            <Route path="work/attendance" element={<WorkAttendancePage />} />
-            <Route path="work/ledger" element={<WorkLedgerPage />} />
-            <Route path="work/task/:code" element={<TaskMdPage />} />
-            <Route path="work/report" element={<WorkReportPage />} />
-            <Route path="work/flow" element={<WorkFlowPage />} />
-            <Route path="work/miss" element={<WorkMissPage />} />
-            <Route path="work/team" element={<WorkTeamPage />} />
-            <Route path="work/branch" element={<WorkBranchPage />} />
-            <Route path="work/mr" element={<WorkMrPage />} />
-            <Route path="work/weekly" element={<WorkWeeklyPage />} />
-            <Route path="work/policy-preview" element={<WorkPolicyPreviewPage />} />
-            <Route path="work/policy-pipeline" element={<WorkPolicyPipelinePage />} />
+            <Route
+              path="work/overview"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_DEVOPS}>
+                  <WorkOverviewPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="work/attendance"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_ATTENDANCE}>
+                  <WorkAttendancePage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="work/ledger"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_WORK_LEDGER}>
+                  <WorkLedgerPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="work/task/:code"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_WORK_LEDGER}>
+                  <TaskMdPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="work/report"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_DEVOPS}>
+                  <WorkReportPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="work/flow"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_DEVOPS}>
+                  <WorkFlowPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="work/miss"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_DEVOPS}>
+                  <WorkMissPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="work/team"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_DEVOPS}>
+                  <WorkTeamPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="work/branch"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_DEVOPS}>
+                  <WorkBranchPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="work/mr"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_DEVOPS}>
+                  <WorkMrPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="work/weekly"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_WORK_WEEKLY}>
+                  <WorkWeeklyPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="work/policy-preview"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_INSURANCE_POLICY}>
+                  <WorkPolicyPreviewPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="work/policy-pipeline"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_INSURANCE_POLICY}>
+                  <WorkPolicyPipelinePage />
+                </PluginRouteGuard>
+              }
+            />
             <Route path="life/overview" element={<LifeOverviewPage />} />
             <Route path="life/self-care" element={<SelfCarePage />} />
             <Route path="life/journal" element={<LifeJournalPage />} />
             <Route path="life/finance" element={<LifeFinancePage />} />
             <Route path="backup" element={<BackupPage />} />
-            <Route path="connectors" element={<ConnectorsPage />} />
-            <Route path="tencent-docs" element={<TencentDocsPage />} />
-            <Route path="api-config" element={<ApiConfigPage />} />
+            <Route
+              path="connectors"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_CONNECTORS}>
+                  <ConnectorsPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="tencent-docs"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_TENCENT_DOCS}>
+                  <TencentDocsPage />
+                </PluginRouteGuard>
+              }
+            />
+            <Route
+              path="api-config"
+              element={
+                <PluginRouteGuard pluginId={PLUGIN_DEVOPS}>
+                  <ApiConfigPage />
+                </PluginRouteGuard>
+              }
+            />
             <Route path="workspaces" element={<WorkspacesPage />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/today" replace />} />

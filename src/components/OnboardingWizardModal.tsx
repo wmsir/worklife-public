@@ -13,7 +13,7 @@ import {
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 import {
-  BUILTIN_PLUGINS,
+  ALL_PLUGIN_IDS,
   PLUGIN_CONNECTORS,
   PLUGIN_DEVTOOLS,
   PLUGIN_PERSONA_ACCOUNTING,
@@ -131,18 +131,18 @@ const INDUSTRY_PRESETS: IndustryPreset[] = [
   },
   {
     id: "enterprise-full",
-    title: "企业内网研发全功能版",
-    audience: "企业内网 DevOps / 考勤 / 企微协同",
-    desc: "启用全部内置企业适配器（DevOps 工时/7:3研运比/MR、考勤加班费核算、保单工具、腾讯文档与企微通知）。",
+    title: "GS 公司专属全功能版",
+    audience: "GS 内部团队 · DevOps / 考勤 / 保单 / 企微 / 腾讯文档",
+    desc: "一键启用「GS 公司专属插件」（内网 DevOps 工时/7:3研运比/MR、考勤加班费、保险保单工具、企微通知与腾讯文档），其他公司建议选择上方通用方案。",
     icon: Building2,
     accent: "blue",
     mode: "company",
     targetProfileId: "enterprise-default",
-    profileName: "默认企业工作空间",
-    companyName: "企业研发工作台",
+    profileName: "GS 企业工作空间",
+    companyName: "GS",
     navGroupTitle: "工作",
     color: "#2563eb",
-    plugins: BUILTIN_PLUGINS.map((p) => p.id),
+    plugins: [...ALL_PLUGIN_IDS],
     workStart: "09:00",
     workEnd: "17:30",
   },

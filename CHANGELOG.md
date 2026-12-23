@@ -2,6 +2,24 @@
 
 All notable changes to **LifeWork Studio** are documented in this file.
 
+## [0.9.0] - 2026-12-23 (Unified GS Company Plugin Architecture)
+
+### Added
+- **Unified GS Company Plugin Suite (`builtin.pack.gs`)**:
+  - Consolidated all GS-company-specific capabilities into one dedicated, plug-and-play **GS 公司专属插件套件 (`builtin.pack.gs`)** governing 5 fine-grained sub-modules:
+    1. **GS DevOps 研发全流程** (`builtin.pack.devops`: 工时填报、7:3 研运比、流转检查单、缺报提醒、团队统计、Git 分支/MR、接口规则、登录卡与后台会话保活)
+    2. **GS 考勤打卡与加班费核算** (`builtin.pack.attendance`: 年度考勤日历、顶栏考勤胶囊、多年度历史归档加班费、后台心跳与漏卡提醒)
+    3. **GS 保险保函与出单流水线** (`builtin.pack.insurance_policy`: 保函/保单预览与一键出单流水线)
+    4. **GS 企业微信内网推送** (`builtin.pack.wechat`: WebService / Webhook 消息模板推送)
+    5. **GS 腾讯文档与智能表格** (`builtin.pack.tencent_docs`: 腾讯文档 MCP 与智能表格同步)
+  - Turning OFF the single **GS 公司专属插件** master switch immediately unloads all GS navigation items, topbar badges, sidebar login card, GS settings panels (DevOps/Git/WeChat/Cookie count/legacy import/R&D ratio), and stops all GS background keep-alive/heartbeat loops while preserving universal workspace functionality cleanly for non-GS companies.
+  - Newly created custom company workspaces now default to **GS Plugin OFF** (with an explicit opt-in checkbox for GS teams), and Onboarding Wizard cleanly labels the GS preset as **「GS 公司专属全功能版」**.
+- **Plugin Route Guard (`PluginRouteGuard.tsx`)**:
+  - Direct navigation to any disabled GS or optional plugin route now displays a clean empty-state card with 1-click enable (when not in personal mode) instead of mounting inactive company screens.
+- **Lossless `schema_version = 5` Migration (`workspaces.rs`)**:
+  - Existing GS workspaces with any legacy DevOps/Attendance/Policy/WeChat/Tencent Docs plugins enabled are automatically upgraded to enable `builtin.pack.gs` with zero data loss; non-GS and generic workspaces stay completely GS-free.
+  - Legacy `.lwpack.json` imports containing GS sub-plugins automatically upgrade to include `builtin.pack.gs`.
+
 ## [0.8.1] - 2026-12-22 (Break-Lock Pre-Lock Window Restoration)
 
 ### Fixed

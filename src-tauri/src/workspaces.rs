@@ -30,6 +30,7 @@ use crate::worktime::api_config::{
 
 pub const PLUGIN_WORK_LEDGER: &str = "builtin.work.ledger";
 pub const PLUGIN_WORK_WEEKLY: &str = "builtin.work.weekly";
+pub const PLUGIN_GS_SUITE: &str = "builtin.pack.gs";
 pub const PLUGIN_DEVOPS: &str = "builtin.pack.devops";
 pub const PLUGIN_ATTENDANCE: &str = "builtin.pack.attendance";
 pub const PLUGIN_INSURANCE_POLICY: &str = "builtin.pack.insurance_policy";
@@ -42,6 +43,24 @@ pub const PLUGIN_PERSONA_DESIGNER: &str = "builtin.pack.persona_designer";
 pub const PLUGIN_PERSONA_TEACHER: &str = "builtin.pack.persona_teacher";
 pub const PLUGIN_PERSONA_OPS: &str = "builtin.pack.persona_ops";
 pub const PLUGIN_PERSONA_HR: &str = "builtin.pack.persona_hr";
+
+pub const GS_SUB_PLUGINS: &[&str] = &[
+    PLUGIN_DEVOPS,
+    PLUGIN_ATTENDANCE,
+    PLUGIN_INSURANCE_POLICY,
+    PLUGIN_WECHAT_NOTIFY,
+    PLUGIN_TENCENT_DOCS,
+];
+
+pub fn is_gs_sub_plugin(plugin_id: &str) -> bool {
+    GS_SUB_PLUGINS.contains(&plugin_id)
+}
+
+pub fn gs_suite_plugins() -> Vec<String> {
+    let mut list = vec![PLUGIN_GS_SUITE.to_string()];
+    list.extend(GS_SUB_PLUGINS.iter().map(|s| (*s).to_string()));
+    list
+}
 
 pub const WORKSPACE_PERSONAL_ID: &str = "personal";
 pub const WORKSPACE_GENERIC_ID: &str = "generic-work";
@@ -209,13 +228,9 @@ pub fn all_builtin_plugins() -> Vec<String> {
         PLUGIN_WORK_WEEKLY.to_string(),
         PLUGIN_DEVTOOLS.to_string(),
         PLUGIN_CONNECTORS.to_string(),
-        PLUGIN_DEVOPS.to_string(),
-        PLUGIN_ATTENDANCE.to_string(),
-        PLUGIN_INSURANCE_POLICY.to_string(),
-        PLUGIN_TENCENT_DOCS.to_string(),
-        PLUGIN_WECHAT_NOTIFY.to_string(),
     ];
     list.extend(persona_pack_plugins());
+    list.extend(gs_suite_plugins());
     list
 }
 
@@ -254,7 +269,7 @@ fn sanitize_profile_id(raw: &str) -> String {
 pub fn default_workspace_registry() -> WorkspaceRegistryState {
     let now = now_iso();
     WorkspaceRegistryState {
-        schema_version: 4,
+        schema_version: 5,
         active_workspace_id: WORKSPACE_ENTERPRISE_ID.to_string(),
         profiles: vec![
             WorkspaceProfile {
@@ -279,7 +294,7 @@ pub fn default_workspace_registry() -> WorkspaceRegistryState {
                 id: WORKSPACE_GENERIC_ID.to_string(),
                 name: "通用职场模式".to_string(),
                 company_name: "通用工作空间".to_string(),
-                description: "适用于任意公司员工：仅启用离线任务台账、SQL 规范、通用周报与项目待办，不挂载特定企业内网接口。".to_string(),
+                description: "适用于非 GS 的任意公司员工：仅启用离线任务台账、SQL 规范、通用周报、通用连接器与百宝箱，不挂载 GS 专属内网功能。".to_string(),
                 mode: "generic".to_string(),
                 icon: "briefcase".to_string(),
                 color: "#0ea5e9".to_string(),
@@ -295,9 +310,9 @@ pub fn default_workspace_registry() -> WorkspaceRegistryState {
             },
             WorkspaceProfile {
                 id: WORKSPACE_ENTERPRISE_ID.to_string(),
-                name: "默认企业工作空间".to_string(),
-                company_name: "企业研发工作台".to_string(),
-                description: "完整启用全部内置企业适配器（DevOps 工时/流转/MR、考勤加班费、保单工具、腾讯文档、企微通知），平滑兼容全部历史配置。".to_string(),
+                name: "GS 企业工作空间".to_string(),
+                company_name: "GS".to_string(),
+                description: "已启用「GS 公司专属插件」（DevOps 工时/7:3研运比/MR、考勤加班费、保险保单工具、企微通知、腾讯文档），平滑兼容全部历史配置。".to_string(),
                 mode: "company".to_string(),
                 icon: "building".to_string(),
                 color: "#2563eb".to_string(),
@@ -337,8 +352,9 @@ fn normalize_registry(state: &mut WorkspaceRegistryState) {
     let needs_v2_devtools_migration = state.schema_version < 2;
     let needs_v3_connectors_migration = state.schema_version < 3;
     let needs_v4_persona_packs_migration = state.schema_version < 4;
-    if state.schema_version < 4 {
-        state.schema_version = 4;
+    let needs_v5_gs_suite_migration = state.schema_version < 5;
+    if state.schema_version < 5 {
+        state.schema_version = 5;
     }
     if state.profiles.is_empty() {
         *state = default_workspace_registry();
@@ -366,6 +382,29 @@ fn normalize_registry(state: &mut WorkspaceRegistryState) {
                         p.enabled_plugins.push(pid);
                     }
                 }
+            }
+            if needs_v5_gs_suite_migration {
+                let has_any_gs_sub = p
+                    .enabled_plugins
+                    .iter()
+                    .any(|id| is_gs_sub_plugin(id.as_str()));
+                if has_any_gs_sub && !p.enabled_plugins.iter().any(|id| id == PLUGIN_GS_SUITE) {
+                    p.enabled_plugins.push(PLUGIN_GS_SUITE.to_string());
+                }
+            }
+            // Enforce master <-> sub-module consistency for GS company plugin
+            let has_gs_master = p.enabled_plugins.iter().any(|id| id == PLUGIN_GS_SUITE);
+            let has_any_gs_sub = p
+                .enabled_plugins
+                .iter()
+                .any(|id| is_gs_sub_plugin(id.as_str()));
+            if has_gs_master && !has_any_gs_sub {
+                for sub in GS_SUB_PLUGINS {
+                    p.enabled_plugins.push((*sub).to_string());
+                }
+            } else if !has_gs_master && has_any_gs_sub {
+                p.enabled_plugins
+                    .retain(|id| !is_gs_sub_plugin(id.as_str()));
             }
         }
         p.rd_ratio_target = p.rd_ratio_target.clamp(0.1, 0.9);
@@ -431,7 +470,62 @@ pub fn profile_has_plugin(profile: &WorkspaceProfile, plugin_id: &str) -> bool {
     if profile.mode == "personal" {
         return false;
     }
+    if is_gs_sub_plugin(plugin_id) {
+        return profile.enabled_plugins.iter().any(|p| p == PLUGIN_GS_SUITE)
+            && profile.enabled_plugins.iter().any(|p| p == plugin_id);
+    }
     profile.enabled_plugins.iter().any(|p| p == plugin_id)
+}
+
+pub fn apply_plugin_toggle_to_profile(
+    prof: &mut WorkspaceProfile,
+    plugin_id: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    if prof.mode == "personal" && enabled {
+        return Err("纯个人生活模式不支持启用工作插件，请切换至通用职场或公司档案".to_string());
+    }
+    let pid = plugin_id.trim();
+    if pid.is_empty() {
+        return Ok(());
+    }
+    if pid == PLUGIN_GS_SUITE {
+        if enabled {
+            for gs_id in gs_suite_plugins() {
+                if !prof.enabled_plugins.iter().any(|x| x == &gs_id) {
+                    prof.enabled_plugins.push(gs_id);
+                }
+            }
+        } else {
+            prof.enabled_plugins
+                .retain(|x| x != PLUGIN_GS_SUITE && !is_gs_sub_plugin(x.as_str()));
+        }
+    } else if is_gs_sub_plugin(pid) {
+        if enabled {
+            if !prof.enabled_plugins.iter().any(|x| x == PLUGIN_GS_SUITE) {
+                prof.enabled_plugins.push(PLUGIN_GS_SUITE.to_string());
+            }
+            if !prof.enabled_plugins.iter().any(|x| x == pid) {
+                prof.enabled_plugins.push(pid.to_string());
+            }
+        } else {
+            prof.enabled_plugins.retain(|x| x != pid);
+            let any_gs_left = prof
+                .enabled_plugins
+                .iter()
+                .any(|x| is_gs_sub_plugin(x.as_str()));
+            if !any_gs_left {
+                prof.enabled_plugins.retain(|x| x != PLUGIN_GS_SUITE);
+            }
+        }
+    } else if enabled {
+        if !prof.enabled_plugins.iter().any(|x| x == pid) {
+            prof.enabled_plugins.push(pid.to_string());
+        }
+    } else {
+        prof.enabled_plugins.retain(|x| x != pid);
+    }
+    Ok(())
 }
 
 pub fn is_plugin_enabled(app: &AppHandle, plugin_id: &str) -> bool {
@@ -717,6 +811,19 @@ pub fn import_company_pack_into_root(
     }
     if prof.created_at.is_empty() {
         prof.created_at = now.clone();
+    }
+    // Upgrade legacy .lwpack.json imports that listed GS sub-plugins before builtin.pack.gs existed
+    if prof.mode != "personal"
+        && prof
+            .enabled_plugins
+            .iter()
+            .any(|id| is_gs_sub_plugin(id.as_str()))
+        && !prof
+            .enabled_plugins
+            .iter()
+            .any(|id| id == PLUGIN_GS_SUITE)
+    {
+        prof.enabled_plugins.push(PLUGIN_GS_SUITE.to_string());
     }
     prof.updated_at = now;
 
@@ -1034,26 +1141,20 @@ pub async fn toggle_workspace_plugin(
     let Some(prof) = registry.profiles.iter_mut().find(|p| p.id == profile_id) else {
         return Err(format!("未找到工作空间: {profile_id}"));
     };
-    if prof.mode == "personal" && enabled {
-        return Err("纯个人生活模式不支持启用工作插件，请切换至通用职场或公司档案".to_string());
-    }
     let pid = plugin_id.trim().to_string();
-    if enabled {
-        if !prof.enabled_plugins.iter().any(|x| x == &pid) {
-            prof.enabled_plugins.push(pid.clone());
-        }
-    } else {
-        prof.enabled_plugins.retain(|x| x != &pid);
-    }
+    apply_plugin_toggle_to_profile(prof, &pid, enabled)?;
     prof.updated_at = now_iso();
 
     let is_active = registry.active_workspace_id == profile_id;
     let saved = save_registry_to_root(&root, &registry)?;
     update_cache(&saved);
 
-    if is_active && !enabled && pid == PLUGIN_DEVOPS {
+    if is_active && !enabled && (pid == PLUGIN_GS_SUITE || pid == PLUGIN_DEVOPS) {
         let sc = app.state::<Sidecar>();
         sc.clear_session().await;
+    }
+    if is_active && !enabled && (pid == PLUGIN_GS_SUITE || pid == PLUGIN_ATTENDANCE) {
+        reset_attendance_runtime_session();
     }
 
     emit_app_log(
@@ -1390,8 +1491,9 @@ mod tests {
         atomic_write_json(&workspaces_registry_path(tmp.path()), &reg).unwrap();
 
         let loaded = load_registry_from_root(tmp.path()).unwrap();
-        assert_eq!(loaded.schema_version, 4);
+        assert_eq!(loaded.schema_version, 5);
         let ent = loaded.profiles.iter().find(|p| p.id == WORKSPACE_ENTERPRISE_ID).unwrap();
+        assert!(profile_has_plugin(ent, PLUGIN_GS_SUITE));
         assert!(profile_has_plugin(ent, PLUGIN_DEVOPS));
         assert!(profile_has_plugin(ent, PLUGIN_ATTENDANCE));
         assert!(profile_has_plugin(ent, PLUGIN_PERSONA_ACCOUNTING));
@@ -1400,7 +1502,81 @@ mod tests {
         assert!(profile_has_plugin(ent, PLUGIN_PERSONA_OPS));
         assert!(profile_has_plugin(ent, PLUGIN_PERSONA_HR));
 
+        let generic = loaded.profiles.iter().find(|p| p.id == WORKSPACE_GENERIC_ID).unwrap();
+        assert!(!profile_has_plugin(generic, PLUGIN_GS_SUITE));
+        assert!(!profile_has_plugin(generic, PLUGIN_DEVOPS));
+        assert!(!profile_has_plugin(generic, PLUGIN_ATTENDANCE));
+
         let personal = loaded.profiles.iter().find(|p| p.id == WORKSPACE_PERSONAL_ID).unwrap();
         assert!(personal.enabled_plugins.is_empty());
+    }
+
+    #[test]
+    fn test_gs_suite_master_toggle_and_subplugin_gating() {
+        let mut reg = default_workspace_registry();
+        let ent = reg
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == WORKSPACE_ENTERPRISE_ID)
+            .unwrap();
+
+        // Default GS enterprise workspace has GS suite + all 5 sub-plugins enabled
+        assert!(profile_has_plugin(ent, PLUGIN_GS_SUITE));
+        for sub in GS_SUB_PLUGINS {
+            assert!(profile_has_plugin(ent, sub));
+        }
+
+        // Disabling GS master switch disables ALL 5 GS sub-plugins while preserving universal plugins
+        apply_plugin_toggle_to_profile(ent, PLUGIN_GS_SUITE, false).unwrap();
+        assert!(!profile_has_plugin(ent, PLUGIN_GS_SUITE));
+        for sub in GS_SUB_PLUGINS {
+            assert!(!profile_has_plugin(ent, sub));
+        }
+        assert!(profile_has_plugin(ent, PLUGIN_WORK_LEDGER));
+        assert!(profile_has_plugin(ent, PLUGIN_WORK_WEEKLY));
+        assert!(profile_has_plugin(ent, PLUGIN_CONNECTORS));
+
+        // Enabling a single GS sub-plugin auto-enables GS master switch
+        apply_plugin_toggle_to_profile(ent, PLUGIN_ATTENDANCE, true).unwrap();
+        assert!(profile_has_plugin(ent, PLUGIN_GS_SUITE));
+        assert!(profile_has_plugin(ent, PLUGIN_ATTENDANCE));
+        assert!(!profile_has_plugin(ent, PLUGIN_DEVOPS));
+
+        // Disabling the last remaining GS sub-plugin auto-disables GS master switch
+        apply_plugin_toggle_to_profile(ent, PLUGIN_ATTENDANCE, false).unwrap();
+        assert!(!profile_has_plugin(ent, PLUGIN_GS_SUITE));
+        assert!(!profile_has_plugin(ent, PLUGIN_ATTENDANCE));
+
+        // Re-enabling GS master switch brings back all 5 GS sub-plugins at once
+        apply_plugin_toggle_to_profile(ent, PLUGIN_GS_SUITE, true).unwrap();
+        assert!(profile_has_plugin(ent, PLUGIN_GS_SUITE));
+        for sub in GS_SUB_PLUGINS {
+            assert!(profile_has_plugin(ent, sub));
+        }
+    }
+
+    #[test]
+    fn test_schema_v4_migrates_to_v5_gs_suite_for_legacy_user_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut reg = default_workspace_registry();
+        reg.schema_version = 4;
+        for p in &mut reg.profiles {
+            p.enabled_plugins.retain(|id| id != PLUGIN_GS_SUITE);
+        }
+        atomic_write_json(&workspaces_registry_path(tmp.path()), &reg).unwrap();
+
+        let loaded = load_registry_from_root(tmp.path()).unwrap();
+        assert_eq!(loaded.schema_version, 5);
+        let ent = loaded.profiles.iter().find(|p| p.id == WORKSPACE_ENTERPRISE_ID).unwrap();
+        assert!(profile_has_plugin(ent, PLUGIN_GS_SUITE));
+        assert!(profile_has_plugin(ent, PLUGIN_DEVOPS));
+        assert!(profile_has_plugin(ent, PLUGIN_ATTENDANCE));
+        assert!(profile_has_plugin(ent, PLUGIN_INSURANCE_POLICY));
+        assert!(profile_has_plugin(ent, PLUGIN_WECHAT_NOTIFY));
+        assert!(profile_has_plugin(ent, PLUGIN_TENCENT_DOCS));
+
+        let generic = loaded.profiles.iter().find(|p| p.id == WORKSPACE_GENERIC_ID).unwrap();
+        assert!(!profile_has_plugin(generic, PLUGIN_GS_SUITE));
+        assert!(!profile_has_plugin(generic, PLUGIN_DEVOPS));
     }
 }

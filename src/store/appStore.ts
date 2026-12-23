@@ -1,7 +1,12 @@
 import { create } from "zustand";
 import { api } from "../lib/api";
 import { getProjectDescendantIds } from "../lib/projects";
-import { isPluginEnabled, PLUGIN_ATTENDANCE, PLUGIN_DEVOPS } from "../core/pluginRegistry";
+import {
+  isPluginEnabled,
+  PLUGIN_ATTENDANCE,
+  PLUGIN_DEVOPS,
+  PLUGIN_GS_SUITE,
+} from "../core/pluginRegistry";
 import {
   useAttendanceStore,
   useFocusStore,
@@ -373,22 +378,25 @@ export const useAppStore = create<AppState>((set, get) => ({
     const ws = await api.toggleWorkspacePlugin(profileId, pluginId, enabled);
     const active = resolveActiveWorkspace(ws);
     const isActive = active?.id === profileId;
+    const affectsDevops = pluginId === PLUGIN_GS_SUITE || pluginId === PLUGIN_DEVOPS;
+    const affectsAttendance = pluginId === PLUGIN_GS_SUITE || pluginId === PLUGIN_ATTENDANCE;
     set({
       workspaceState: ws,
       activeWorkspace: active,
-      ...(isActive && !enabled && pluginId === PLUGIN_DEVOPS
+      ...(isActive && !enabled && affectsDevops
         ? { user: null, sessionExpiredNotice: null }
         : {}),
     });
-    if (isActive && pluginId === PLUGIN_ATTENDANCE) {
-      if (enabled) {
+    if (isActive && affectsAttendance) {
+      if (isPluginEnabled(active, PLUGIN_ATTENDANCE)) {
         void useAttendanceStore.getState().bootstrapAttendance();
       } else {
         useAttendanceStore.getState().setAttendanceSnapshot(null);
       }
     }
-    if (isActive && pluginId === PLUGIN_DEVOPS && !enabled) {
+    if (isActive && !enabled && affectsDevops) {
       useMonthlyMissStore.getState().resetMonthlyMiss();
+      useWorkQueryCacheStore.getState().syncOwner(null);
     }
     return ws;
   },

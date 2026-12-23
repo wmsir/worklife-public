@@ -35,11 +35,45 @@ export const PLUGIN_PERSONA_DESIGNER = "builtin.pack.persona_designer";
 export const PLUGIN_PERSONA_TEACHER = "builtin.pack.persona_teacher";
 export const PLUGIN_PERSONA_OPS = "builtin.pack.persona_ops";
 export const PLUGIN_PERSONA_HR = "builtin.pack.persona_hr";
+
+/** GS 公司专属插件总开关：统一管控当前公司 (GS) 全部定制化模块 */
+export const PLUGIN_GS_SUITE = "builtin.pack.gs";
 export const PLUGIN_DEVOPS = "builtin.pack.devops";
 export const PLUGIN_ATTENDANCE = "builtin.pack.attendance";
 export const PLUGIN_INSURANCE_POLICY = "builtin.pack.insurance_policy";
 export const PLUGIN_TENCENT_DOCS = "builtin.pack.tencent_docs";
 export const PLUGIN_WECHAT_NOTIFY = "builtin.pack.wechat";
+
+export const GS_SUB_PLUGIN_IDS: readonly string[] = [
+  PLUGIN_DEVOPS,
+  PLUGIN_ATTENDANCE,
+  PLUGIN_INSURANCE_POLICY,
+  PLUGIN_WECHAT_NOTIFY,
+  PLUGIN_TENCENT_DOCS,
+];
+
+export const GS_ALL_PLUGIN_IDS: readonly string[] = [PLUGIN_GS_SUITE, ...GS_SUB_PLUGIN_IDS];
+
+export const UNIVERSAL_DEFAULT_PLUGIN_IDS: readonly string[] = [
+  PLUGIN_WORK_LEDGER,
+  PLUGIN_WORK_WEEKLY,
+  PLUGIN_DEVTOOLS,
+  PLUGIN_PERSONA_ACCOUNTING,
+  PLUGIN_PERSONA_DESIGNER,
+  PLUGIN_PERSONA_TEACHER,
+  PLUGIN_PERSONA_OPS,
+  PLUGIN_PERSONA_HR,
+  PLUGIN_CONNECTORS,
+];
+
+export const ALL_PLUGIN_IDS: readonly string[] = [
+  ...UNIVERSAL_DEFAULT_PLUGIN_IDS,
+  ...GS_ALL_PLUGIN_IDS,
+];
+
+export function isGsSubPlugin(pluginId: string): boolean {
+  return GS_SUB_PLUGIN_IDS.includes(pluginId);
+}
 
 export interface PluginNavItem {
   label: string;
@@ -60,10 +94,47 @@ export interface PluginDefinition {
   icon: LucideIcon;
   badgeColor: string;
   companySpecific: boolean;
+  companyCode?: string;
+  parentPluginId?: string;
   slots: string[];
   routes: string[];
   workNavItems: PluginNavItem[];
 }
+
+export const GS_SUITE_PLUGIN: PluginDefinition = {
+  id: PLUGIN_GS_SUITE,
+  name: "GS 公司专属插件套件",
+  shortName: "GS 专属插件",
+  category: "company-pack",
+  categoryLabel: "GS 企业专属插件",
+  description:
+    "专为 GS 公司定制的一站式业务插件：打包内网 DevOps 工时/7:3研运比/流转/MR、考勤打卡与加班费、保险保单与出单流水线、企业微信内网推送与腾讯文档协同。其他公司关闭此插件即可零侵入使用通用工作台。",
+  icon: Building2,
+  badgeColor: "blue",
+  companySpecific: true,
+  companyCode: "GS",
+  slots: [
+    "侧栏 GS 工作菜单与登录卡片",
+    "顶栏考勤胶囊与缺报徽章",
+    "设置页 DevOps / 企微专属配置",
+    "后台 DevOps 保活与考勤心跳",
+  ],
+  routes: [
+    "/work/overview",
+    "/work/attendance",
+    "/work/report",
+    "/work/flow",
+    "/work/miss",
+    "/work/team",
+    "/work/branch",
+    "/work/mr",
+    "/work/policy-preview",
+    "/work/policy-pipeline",
+    "/tencent-docs",
+    "/api-config",
+  ],
+  workNavItems: [],
+};
 
 export const BUILTIN_PLUGINS: PluginDefinition[] = [
   {
@@ -224,15 +295,17 @@ export const BUILTIN_PLUGINS: PluginDefinition[] = [
   },
   {
     id: PLUGIN_DEVOPS,
-    name: "企业 DevOps 研发全流程套件",
-    shortName: "DevOps 套件",
+    name: "GS DevOps 研发全流程",
+    shortName: "GS DevOps",
     category: "company-pack",
-    categoryLabel: "企业适配器包",
+    categoryLabel: "GS 专属子模块",
     description:
-      "包含 DevOps 扫码登录与保活、工时填报与 7:3 研运比月度汇总、状态流转检查单、缺报提醒、团队统计、Git 分支/MR 及接口规则配置。",
+      "包含 GS 内网 DevOps 扫码登录与保活、工时填报与 7:3 研运比月度汇总、状态流转检查单、缺报提醒、团队统计、Git 分支/MR 及接口规则配置。",
     icon: Building2,
     badgeColor: "indigo",
     companySpecific: true,
+    companyCode: "GS",
+    parentPluginId: PLUGIN_GS_SUITE,
     slots: ["侧栏工作菜单", "侧栏登录卡片", "顶栏缺报徽章", "后台会话保活", "接口与规则页"],
     routes: [
       "/work/overview",
@@ -256,15 +329,17 @@ export const BUILTIN_PLUGINS: PluginDefinition[] = [
   },
   {
     id: PLUGIN_ATTENDANCE,
-    name: "企业考勤打卡与加班费核算",
-    shortName: "考勤打卡",
+    name: "GS 考勤打卡与加班费核算",
+    shortName: "GS 考勤",
     category: "company-pack",
-    categoryLabel: "企业适配器包",
+    categoryLabel: "GS 专属子模块",
     description:
-      "连接企业考勤接口进行打卡核查、漏打卡提醒、多年度历史考勤存档及按工时/时薪自动汇总加班费。",
+      "连接 GS 企业考勤接口进行打卡核查、漏打卡提醒、多年度历史考勤存档及按工时/时薪自动汇总加班费。",
     icon: Fingerprint,
     badgeColor: "emerald",
     companySpecific: true,
+    companyCode: "GS",
+    parentPluginId: PLUGIN_GS_SUITE,
     slots: ["侧栏工作菜单", "顶栏考勤胶囊", "后台心跳与漏卡提醒"],
     routes: ["/work/attendance"],
     workNavItems: [
@@ -278,15 +353,17 @@ export const BUILTIN_PLUGINS: PluginDefinition[] = [
   },
   {
     id: PLUGIN_INSURANCE_POLICY,
-    name: "保险业务保函与出单流水线",
-    shortName: "保单出单",
+    name: "GS 保险保函与出单流水线",
+    shortName: "GS 保单工具",
     category: "company-pack",
-    categoryLabel: "企业适配器包",
+    categoryLabel: "GS 专属子模块",
     description:
-      "保险行业专属：保函/保单模板预览、PDF 生成存档与一键出单多步接口流水线工具。",
+      "GS 保险业务专属：保函/保单模板预览、PDF 生成存档与一键出单多步接口流水线工具。",
     icon: Zap,
     badgeColor: "amber",
     companySpecific: true,
+    companyCode: "GS",
+    parentPluginId: PLUGIN_GS_SUITE,
     slots: ["侧栏工作菜单"],
     routes: ["/work/policy-preview", "/work/policy-pipeline"],
     workNavItems: [
@@ -306,35 +383,47 @@ export const BUILTIN_PLUGINS: PluginDefinition[] = [
   },
   {
     id: PLUGIN_TENCENT_DOCS,
-    name: "腾讯文档与智能表格同步",
-    shortName: "腾讯文档",
-    category: "integration",
-    categoryLabel: "协作连接器",
+    name: "GS 腾讯文档与智能表格同步",
+    shortName: "GS 腾讯文档",
+    category: "company-pack",
+    categoryLabel: "GS 专属子模块",
     description:
       "将任务进度、周报或复盘文档推送至腾讯文档 MCP 或智能表格 Webhook，支持历史记录追踪。",
     icon: FileUp,
     badgeColor: "cyan",
-    companySpecific: false,
+    companySpecific: true,
+    companyCode: "GS",
+    parentPluginId: PLUGIN_GS_SUITE,
     slots: ["固定侧栏入口", "左轨快捷入口"],
     routes: ["/tencent-docs"],
     workNavItems: [],
   },
   {
     id: PLUGIN_WECHAT_NOTIFY,
-    name: "企业微信通知推送适配器",
-    shortName: "企微通知",
-    category: "integration",
-    categoryLabel: "协作连接器",
+    name: "GS 企业微信内网推送",
+    shortName: "GS 企微通知",
+    category: "company-pack",
+    categoryLabel: "GS 专属子模块",
     description:
-      "支持企业微信 Webhook 机器人与内网 WebService 私聊，在工时提报、MR 提交或漏打卡时自动发送消息。",
+      "支持 GS 内网 WebService 私聊与企微 Webhook 机器人，在工时提报、MR 提交或漏打卡时自动发送消息。",
     icon: MessageSquare,
     badgeColor: "teal",
-    companySpecific: false,
-    slots: ["报工/MR/考勤推送通知"],
+    companySpecific: true,
+    companyCode: "GS",
+    parentPluginId: PLUGIN_GS_SUITE,
+    slots: ["设置页企微模板配置", "报工/MR/考勤推送通知"],
     routes: [],
     workNavItems: [],
   },
 ];
+
+export const UNIVERSAL_BUILTIN_PLUGINS: PluginDefinition[] = BUILTIN_PLUGINS.filter(
+  (p) => !p.companySpecific,
+);
+
+export const GS_SUB_PLUGINS: PluginDefinition[] = BUILTIN_PLUGINS.filter(
+  (p) => p.parentPluginId === PLUGIN_GS_SUITE,
+);
 
 /** Recommended quick-mount external tool links (including user's fwpt.cn platform). */
 export const FWPT_PRESET_LINKS: CustomWorkspaceLink[] = [
@@ -378,7 +467,30 @@ export function isPluginEnabled(
 ): boolean {
   if (!profile) return true;
   if (profile.mode === "personal") return false;
+  if (isGsSubPlugin(pluginId)) {
+    return (
+      profile.enabledPlugins.includes(PLUGIN_GS_SUITE) &&
+      profile.enabledPlugins.includes(pluginId)
+    );
+  }
   return profile.enabledPlugins.includes(pluginId);
+}
+
+export function isGsPluginEnabled(profile: WorkspaceProfile | null | undefined): boolean {
+  return isPluginEnabled(profile, PLUGIN_GS_SUITE);
+}
+
+export function countEnabledGsSubPlugins(profile: WorkspaceProfile | null | undefined): number {
+  if (!isGsPluginEnabled(profile)) return 0;
+  return GS_SUB_PLUGIN_IDS.filter((id) => isPluginEnabled(profile, id)).length;
+}
+
+export function countEnabledTopLevelPlugins(profile: WorkspaceProfile | null | undefined): number {
+  if (!profile || profile.mode === "personal") return 0;
+  const universalCount = UNIVERSAL_BUILTIN_PLUGINS.filter((p) =>
+    isPluginEnabled(profile, p.id),
+  ).length;
+  return universalCount + (isGsPluginEnabled(profile) ? 1 : 0);
 }
 
 /**
