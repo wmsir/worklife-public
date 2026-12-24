@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ClipboardCheck,
   Clock,
+  Copy,
   FileEdit,
   FolderOpen,
   GitBranch,
@@ -39,6 +40,7 @@ import { formatRelativeElapsed } from "../lib/lunar";
 import {
   appendTaskMd,
   ensureLedgerTask,
+  formatGitCommitMessage,
   getConst,
   nowDateTimeStr,
   ymdToLocalMs,
@@ -777,6 +779,21 @@ export function WorkFlowPage() {
         </div>
         {summary && (
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const msg = formatGitCommitMessage(summary.code, summary.name);
+                void navigator.clipboard
+                  .writeText(msg)
+                  .then(() => toast.success(`已复制 Git 提交规范：${msg}`))
+                  .catch((e) => toast.error(`复制失败: ${String(e)}`));
+              }}
+              title={`复制 Git 提交规范：${formatGitCommitMessage(summary.code, summary.name)}`}
+              className="inline-flex items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-100"
+            >
+              <Copy className="h-3.5 w-3.5 text-violet-600" />
+              <span>复制 Git 提交规范</span>
+            </button>
             <button
               type="button"
               disabled={!user}

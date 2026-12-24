@@ -28,7 +28,7 @@ import { todayYmd } from "../lib/date";
 import { findPairedSqlDoc } from "../lib/sqlTemplates";
 import { getTaskProgress, isTaskEffectivelyDone } from "../lib/taskFilter";
 import type { TaskWorkspaceDoc } from "../lib/types";
-import { getTaskBranches, shortRepoName } from "../lib/wtx";
+import { formatGitCommitMessage, getTaskBranches, shortRepoName } from "../lib/wtx";
 import { useAppStore } from "../store/appStore";
 
 const STRUCTURED_SQL_CATS = new Set([
@@ -69,7 +69,7 @@ export function TaskMdPage() {
 
   const task = tasks.find((t) => t.code === code);
   const branches = getTaskBranches(task);
-  const commitMsg = task?.name?.trim() ? `#${code} ${task.name.trim()}` : `#${code}`;
+  const commitMsg = formatGitCommitMessage(code, task?.name);
   const [docs, setDocs] = useState<TaskWorkspaceDoc[]>([]);
   const [activeRelPath, setActiveRelPath] = useState("需求描述.md");
   const [activeExt, setActiveExt] = useState("md");
@@ -283,14 +283,14 @@ export function TaskMdPage() {
             onClick={() => {
               void navigator.clipboard
                 .writeText(commitMsg)
-                .then(() => toast.success(`已复制提交信息：${commitMsg}`))
+                .then(() => toast.success(`已复制 Git 提交规范：${commitMsg}`))
                 .catch((e) => toast.error(`复制失败: ${String(e)}`));
             }}
-            title={`复制: ${commitMsg}`}
+            title={`复制 Git 提交规范：${commitMsg}`}
             className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-violet-200 bg-violet-50 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-100"
           >
             <Copy className="h-3.5 w-3.5 shrink-0 text-violet-600" />
-            <span>复制提交信息</span>
+            <span>复制 Git 提交规范</span>
           </button>
           <button
             type="button"

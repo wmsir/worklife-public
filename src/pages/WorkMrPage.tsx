@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  Copy,
   ExternalLink,
   GitBranch,
   GitMerge,
@@ -30,6 +31,7 @@ import {
   appendTaskMd,
   extractTaskCode,
   fmtTpl,
+  formatGitCommitMessage,
   getConst,
   getMembers,
   getTaskBranches,
@@ -781,15 +783,38 @@ export function WorkMrPage() {
             </button>
           )}
           {derivedTaskCode && (
-            <button
-              type="button"
-              disabled={!user}
-              onClick={() => setTagsOpen(true)}
-              className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
-            >
-              <Tag className="h-3.5 w-3.5" />
-              <span>手动打标签 ({derivedTaskCode})</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const matched = tasks.find(
+                    (t) => t.code.toUpperCase() === derivedTaskCode.toUpperCase(),
+                  );
+                  const msg = formatGitCommitMessage(
+                    matched?.code || derivedTaskCode,
+                    matched?.name,
+                  );
+                  void navigator.clipboard
+                    .writeText(msg)
+                    .then(() => toast.success(`已复制 Git 提交规范：${msg}`))
+                    .catch((e) => toast.error(`复制失败: ${String(e)}`));
+                }}
+                title="复制 Git 提交规范 (#任务号 任务名称)"
+                className="inline-flex items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-100"
+              >
+                <Copy className="h-3.5 w-3.5 text-violet-600" />
+                <span>复制 Git 提交规范</span>
+              </button>
+              <button
+                type="button"
+                disabled={!user}
+                onClick={() => setTagsOpen(true)}
+                className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+              >
+                <Tag className="h-3.5 w-3.5" />
+                <span>手动打标签 ({derivedTaskCode})</span>
+              </button>
+            </>
           )}
         </div>
       </div>

@@ -26,6 +26,8 @@ import { TaskCodeSelect } from "../components/TaskCodeSelect";
 import { api, onLoginSucceeded, wtCall } from "../lib/api";
 import {
   appendTaskMd,
+  extractTaskCode,
+  formatGitCommitMessage,
   getTaskBranches,
   nowDateTimeStr,
   resolveTaskCode,
@@ -510,6 +512,34 @@ export function WorkBranchPage() {
     }
   };
 
+  const resolvedCommitCode =
+    summary?.code || extractTaskCode(taskCode || branchName) || taskCode.trim();
+  const matchedCommitTask = useMemo(
+    () =>
+      resolvedCommitCode
+        ? tasks.find(
+            (t) => t.code.toUpperCase() === resolvedCommitCode.toUpperCase(),
+          ) ?? null
+        : null,
+    [tasks, resolvedCommitCode],
+  );
+  const gitCommitMsg = resolvedCommitCode
+    ? formatGitCommitMessage(
+        summary?.code || matchedCommitTask?.code || resolvedCommitCode,
+        summary?.name || matchedCommitTask?.name,
+      )
+    : "";
+
+  const copyGitCommitMsg = async () => {
+    if (!gitCommitMsg) return;
+    try {
+      await navigator.clipboard.writeText(gitCommitMsg);
+      toast.success(`已复制 Git 提交规范：${gitCommitMsg}`);
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
   return (
     <div className="space-y-5 pb-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -907,10 +937,24 @@ export function WorkBranchPage() {
                 type="button"
                 onClick={copyBranch}
                 disabled={!branchName.trim()}
-                className="inline-flex items-center gap-1 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-40"
               >
                 <Copy className="h-3.5 w-3.5" />
                 <span>复制分支名</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void copyGitCommitMsg()}
+                disabled={!gitCommitMsg}
+                title={
+                  gitCommitMsg
+                    ? `复制 Git 提交规范：${gitCommitMsg}`
+                    : "请先选择或输入任务号"
+                }
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-medium text-violet-700 hover:bg-violet-100 disabled:opacity-40"
+              >
+                <Copy className="h-3.5 w-3.5 text-violet-600" />
+                <span>复制 Git 提交规范</span>
               </button>
             </div>
           </div>

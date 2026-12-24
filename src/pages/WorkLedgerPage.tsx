@@ -34,7 +34,7 @@ import { SegmentedTabs } from "../components/UiKit";
 import { api } from "../lib/api";
 import { formatMonthZh, isValidYmd, todayYmd } from "../lib/date";
 import { getTaskProgress, isTaskEffectivelyDone } from "../lib/taskFilter";
-import { getTaskBranches, shortRepoName } from "../lib/wtx";
+import { formatGitCommitMessage, getTaskBranches, shortRepoName } from "../lib/wtx";
 import type {
   SmartsheetWebhookProfile,
   TaskRecord,
@@ -187,7 +187,7 @@ export function WorkLedgerPage() {
   );
 
   const formatTaskCommitMsg = (t: { code: string; name: string }) =>
-    t.name.trim() ? `#${t.code} ${t.name.trim()}` : `#${t.code}`;
+    formatGitCommitMessage(t.code, t.name);
 
   const copyLedgerText = async (text: string, label: string) => {
     try {
@@ -595,13 +595,13 @@ export function WorkLedgerPage() {
               onClick={() =>
                 void copyLedgerText(
                   selectedTasks.map(formatTaskCommitMsg).join("\n"),
-                  `${selectedTasks.length} 条提交信息 (#任务号 名称)`,
+                  `${selectedTasks.length} 条 Git 提交规范 (#任务号 任务名称)`,
                 )
               }
               className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-violet-200 bg-white px-2.5 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-50"
             >
               <Copy className="h-3 w-3 shrink-0 text-violet-600" />
-              <span>复制 #任务号 名称</span>
+              <span>复制 Git 提交规范 (#任务号 名称)</span>
             </button>
             <button
               type="button"
@@ -714,7 +714,7 @@ export function WorkLedgerPage() {
                       <div className="min-w-0 flex-1 truncate" title={t.name}>
                         {t.name || "-"}
                       </div>
-                      <div className="flex shrink-0 items-center gap-1 opacity-60 transition group-hover:opacity-100">
+                      <div className="flex shrink-0 items-center gap-1">
                         {t.name.trim() && (
                           <button
                             type="button"
@@ -723,7 +723,7 @@ export function WorkLedgerPage() {
                             }
                             title="复制任务名称"
                             aria-label={`复制任务名称 ${t.name}`}
-                            className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                            className="rounded p-0.5 text-slate-400 opacity-70 transition group-hover:opacity-100 hover:bg-slate-100 hover:text-slate-700"
                           >
                             <Copy className="h-3 w-3" />
                           </button>
@@ -733,13 +733,15 @@ export function WorkLedgerPage() {
                           onClick={() =>
                             void copyLedgerText(
                               formatTaskCommitMsg(t),
-                              `提交信息：${formatTaskCommitMsg(t)}`,
+                              `Git 提交规范：${formatTaskCommitMsg(t)}`,
                             )
                           }
-                          title={`复制提交信息：${formatTaskCommitMsg(t)}`}
-                          className="rounded border border-violet-200/80 bg-violet-50/70 px-1 py-0.5 font-mono text-[10px] leading-none font-semibold text-violet-700 hover:bg-violet-100"
+                          title={`复制 Git 提交规范：${formatTaskCommitMsg(t)}`}
+                          aria-label={`复制 Git 提交规范 ${formatTaskCommitMsg(t)}`}
+                          className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md border border-violet-200 bg-violet-50 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-violet-700 transition hover:border-violet-300 hover:bg-violet-100"
                         >
-                          #
+                          <Copy className="h-2.5 w-2.5 shrink-0" />
+                          <span>#Git</span>
                         </button>
                       </div>
                     </div>
@@ -1050,13 +1052,14 @@ export function WorkLedgerPage() {
                               onClick={() =>
                                 void copyLedgerText(
                                   formatTaskCommitMsg(t),
-                                  `提交信息：${formatTaskCommitMsg(t)}`,
+                                  `Git 提交规范：${formatTaskCommitMsg(t)}`,
                                 )
                               }
-                              title={`复制提交信息：${formatTaskCommitMsg(t)}`}
-                              className="shrink-0 rounded border border-violet-200/80 bg-violet-50/70 px-1 font-mono text-[10px] font-semibold text-violet-700 hover:bg-violet-100"
+                              title={`复制 Git 提交规范：${formatTaskCommitMsg(t)}`}
+                              className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md border border-violet-200 bg-violet-50 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-violet-700 hover:border-violet-300 hover:bg-violet-100"
                             >
-                              #
+                              <Copy className="h-2.5 w-2.5 shrink-0" />
+                              <span>#Git</span>
                             </button>
                           </div>
                           <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">

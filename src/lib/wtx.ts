@@ -119,6 +119,17 @@ export function extractTaskCode(input: string): string {
   return m ? m[1].toUpperCase() : "";
 }
 
+/**
+ * 格式化 Git 提交规范信息：#任务号 任务名称
+ * 示例：#XA_NOAT-0005451 成都中心支公司关于CYJ集团超级保函平台投标保证保险对接需求
+ */
+export function formatGitCommitMessage(code: string, name?: string | null): string {
+  const cleanCode = code.trim().replace(/^#+/, "");
+  const cleanName = (name ?? "").trim();
+  if (!cleanCode) return cleanName;
+  return cleanName ? `#${cleanCode} ${cleanName}` : `#${cleanCode}`;
+}
+
 export function resolveTaskCode(
   explicitCode: string,
   branchName: string,

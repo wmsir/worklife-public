@@ -33,7 +33,14 @@ import { api, wtCall } from "../lib/api";
 import { msToYmd, todayYmd } from "../lib/date";
 import { formatRelativeElapsed } from "../lib/lunar";
 import type { TaskSyncItem } from "../lib/types";
-import { fmtTpl, getConst, nowDateTimeStr, sendWechat, ymdToLocalMs } from "../lib/wtx";
+import {
+  fmtTpl,
+  formatGitCommitMessage,
+  getConst,
+  nowDateTimeStr,
+  sendWechat,
+  ymdToLocalMs,
+} from "../lib/wtx";
 import { useAppStore } from "../store/appStore";
 import {
   useWorkQueryCacheStore,
@@ -1487,6 +1494,23 @@ export function WorkReportPage() {
             </button>
             <button
               type="button"
+              disabled={selectedRows.length === 0}
+              onClick={() =>
+                copyText(
+                  selectedRows
+                    .map((r) => formatGitCommitMessage(r.code, r.name))
+                    .join("\n"),
+                  "Git 提交规范 (#任务号 任务名称)",
+                )
+              }
+              title="按 Git 提交规范复制：#任务号 任务名称"
+              className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-100 disabled:opacity-40"
+            >
+              <Copy className="h-3 w-3 text-violet-600" />
+              <span>复制 Git 提交规范</span>
+            </button>
+            <button
+              type="button"
               disabled={!activeRow}
               onClick={() =>
                 activeRow &&
@@ -1862,10 +1886,54 @@ export function WorkReportPage() {
                         {row.card_id}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 font-mono font-medium text-blue-700">
-                        {row.code}
+                        <div className="inline-flex items-center gap-1">
+                          <span>{row.code}</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void copyText(row.code, `编号：${row.code}`);
+                            }}
+                            title={`复制任务号：${row.code}`}
+                            aria-label={`复制任务号 ${row.code}`}
+                            className="rounded p-0.5 text-slate-400 hover:bg-blue-100 hover:text-blue-700"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                        </div>
                       </td>
-                      <td className="max-w-md truncate px-3 py-2 text-gray-800" title={row.name}>
-                        {row.name}
+                      <td className="max-w-md px-3 py-2 text-gray-800">
+                        <div className="flex items-center gap-1.5">
+                          <span className="min-w-0 flex-1 truncate" title={row.name}>
+                            {row.name}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void copyText(row.name, `任务名称：${row.name}`);
+                            }}
+                            title="复制任务名称"
+                            aria-label={`复制任务名称 ${row.name}`}
+                            className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const msg = formatGitCommitMessage(row.code, row.name);
+                              void copyText(msg, `Git 提交规范：${msg}`);
+                            }}
+                            title={`复制 Git 提交规范：${formatGitCommitMessage(row.code, row.name)}`}
+                            aria-label={`复制 Git 提交规范 ${formatGitCommitMessage(row.code, row.name)}`}
+                            className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md border border-violet-200 bg-violet-50 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-violet-700 hover:border-violet-300 hover:bg-violet-100"
+                          >
+                            <Copy className="h-2.5 w-2.5 shrink-0" />
+                            <span>#Git</span>
+                          </button>
+                        </div>
                       </td>
                       <td
                         className={`lw-nums whitespace-nowrap px-3 py-2 text-right font-mono ${
@@ -2266,6 +2334,17 @@ export function WorkReportPage() {
           >
             <Copy className="h-3.5 w-3.5 text-gray-400" />
             <span>复制编号+名称</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const msg = formatGitCommitMessage(ctxMenu.row.code, ctxMenu.row.name);
+              void copyText(msg, `Git 提交规范：${msg}`);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-medium text-violet-700 hover:bg-violet-50"
+          >
+            <Copy className="h-3.5 w-3.5 text-violet-500" />
+            <span>复制 Git 提交规范 (#编号 名称)</span>
           </button>
           <div className="my-1 border-t border-gray-100" />
           <button

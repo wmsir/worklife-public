@@ -2,6 +2,15 @@
 
 All notable changes to **LifeWork Studio** are documented in this file.
 
+## [0.9.1] - 2026-12-24 (One-Click Git Commit Message Copy Across All Task Views)
+
+### Improved
+- **Unified Git Commit Specification Copy (`#任务号 任务名称`, e.g. `#XA_NOAT-0005451 需求名称`)**:
+  - Added canonical `formatGitCommitMessage(code, name)` helper in `src/lib/wtx.ts` preventing duplicate `#` prefixes.
+  - **任务台账 (`/work/ledger`)**: Upgraded the bare `#` icon in both table rows and Kanban cards to an unmistakable `#Git` copy pill button, and updated the batch copy bar label to `复制 Git 提交规范 (#任务号 名称)`.
+  - **填报与检查 (`/work/report`)**: Added inline row-level copy buttons (`编号` / `名称` / `#Git`), a `复制 Git 提交规范` batch toolbar button, and a `复制 Git 提交规范 (#编号 名称)` right-click context menu entry.
+  - **创建分支 (`/work/branch`)、任务流转 (`/work/flow`)、提交 MR (`/work/mr`) 与任务详情 (`/work/task/:code`)**: Added 1-click `复制 Git 提交规范` buttons so developers can immediately copy `#任务号 任务名称` at any stage of the workflow.
+
 ## [0.9.0] - 2026-12-23 (Unified GS Company Plugin Architecture)
 
 ### Added
