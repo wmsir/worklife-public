@@ -99,21 +99,10 @@ jobs:
           retention-days: 90
 
   build-macos:
-    name: macOS (${{ matrix.label }})
+    name: macOS (Apple Silicon + Intel x64 DMG)
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            arch: aarch64
-            label: Apple Silicon
-            run_tests: true
-          - target: x86_64-apple-darwin
-            arch: x64
-            label: Intel x64
-            run_tests: false
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -125,15 +114,15 @@ jobs:
           node-version: "24"
           cache: "npm"
 
-      - name: Setup Rust stable toolchain
+      - name: Setup Rust stable toolchain (aarch64 + x86_64)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-${{ matrix.arch }}
+          key: macos-universal
           workspaces: |
             src-tauri -> target
 
@@ -141,48 +130,57 @@ jobs:
         run: npm ci
 
       - name: Run Rust unit tests (macOS native)
-        if: matrix.run_tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
-      - name: Build macOS .app bundle
+      - name: Build macOS Apple Silicon & Intel .app bundles
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: npx tauri build --target ${{ matrix.target }} --bundles app
+        run: |
+          set -euo pipefail
+          npx tauri build --target aarch64-apple-darwin --bundles app
+          npx tauri build --target x86_64-apple-darwin --bundles app
 
-      - name: Package macOS .dmg installer
+      - name: Package macOS .dmg installers (aarch64 & x64)
         run: |
           set -euo pipefail
           VERSION=$(node -p "require('./package.json').version")
-          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/LifeWork.app"
-          if [[ ! -d "${APP_PATH}" ]]; then
-            echo "ERROR: Missing ${APP_PATH}" >&2
-            ls -la "src-tauri/target/${{ matrix.target }}/release/bundle/macos" || true
-            exit 1
-          fi
-          mkdir -p release-macos dmg-stage
-          cp -R "${APP_PATH}" dmg-stage/LifeWork.app
-          ln -s /Applications dmg-stage/Applications
-          OUT_DMG="release-macos/LifeWork_${VERSION}_${{ matrix.arch }}.dmg"
-          for attempt in 1 2 3; do
-            if hdiutil create -volname "LifeWork" -srcfolder dmg-stage -ov -format UDZO "${OUT_DMG}"; then
-              break
+          mkdir -p release-macos
+          for pair in "aarch64-apple-darwin:aarch64" "x86_64-apple-darwin:x64"; do
+            TARGET="${pair%%:*}"
+            ARCH="${pair##*:}"
+            APP_PATH="src-tauri/target/${TARGET}/release/bundle/macos/LifeWork.app"
+            if [[ ! -d "${APP_PATH}" ]]; then
+              echo "ERROR: Missing ${APP_PATH}" >&2
+              exit 1
             fi
-            echo "hdiutil retry ${attempt}..."
-            sleep 3
+            STAGE="dmg-stage-${ARCH}"
+            rm -rf "${STAGE}"
+            mkdir -p "${STAGE}"
+            cp -R "${APP_PATH}" "${STAGE}/LifeWork.app"
+            ln -s /Applications "${STAGE}/Applications"
+            OUT_DMG="release-macos/LifeWork_${VERSION}_${ARCH}.dmg"
+            for attempt in 1 2 3; do
+              if hdiutil create -volname "LifeWork" -srcfolder "${STAGE}" -ov -format UDZO "${OUT_DMG}"; then
+                break
+              fi
+              echo "hdiutil retry ${attempt}..."
+              sleep 3
+            done
+            test -f "${OUT_DMG}"
+            ls -lh "${OUT_DMG}"
+            shasum -a 256 "${OUT_DMG}"
           done
-          test -f "${OUT_DMG}"
-          ls -lh "${OUT_DMG}"
-          shasum -a 256 "${OUT_DMG}"
 
-      - name: Upload macOS DMG artifact
+      - name: Upload macOS DMG artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: LifeWork-macos-${{ matrix.arch }}
+          name: LifeWork-macos-dmg
           path: release-macos/*.dmg
           retention-days: 90
 
   build-linux:
     name: Linux (x64 AppImage / deb / rpm)
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     timeout-minutes: 40
 
@@ -255,6 +253,7 @@ jobs:
 
   build-harmonyos:
     name: HarmonyOS NEXT (PC / Tablet / Phone Project Bundle)
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
