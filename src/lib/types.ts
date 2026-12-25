@@ -528,6 +528,20 @@ export interface PolicyHttpResponse {
   extractedPolicyNo: string | null;
 }
 
+export interface PolicyPreviewPresetDraft {
+  method: string;
+  url: string;
+  params: PolicyKvEntry[];
+  headers: PolicyKvEntry[];
+  bodyType: PolicyBodyType;
+  rawSubLabel: PolicyRawSubLabel;
+  rawBody: string;
+  formData: PolicyKvEntry[];
+  urlencoded: PolicyKvEntry[];
+  graphqlBody: string;
+  filePrefix: string;
+}
+
 export interface PolicyPreviewState {
   preset: "guarantee" | "policy" | string;
   method: string;
@@ -544,6 +558,7 @@ export interface PolicyPreviewState {
   filePrefix: string;
   autoDownload: boolean;
   autoSwitch: boolean;
+  presetDrafts?: Record<string, PolicyPreviewPresetDraft>;
 }
 
 export interface PolicyPipelineState {

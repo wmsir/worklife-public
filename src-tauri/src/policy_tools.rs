@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,7 +11,7 @@ use uuid::Uuid;
 use crate::settings::data_root_dir;
 use crate::store::{atomic_write_json, meta_dir, FILE_LOCK};
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyValueEntry {
     #[serde(default = "default_true")]
@@ -162,6 +163,33 @@ fn default_pipeline_business_type() -> String {
     "2".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyPreviewPresetDraft {
+    #[serde(default = "default_method_post")]
+    pub method: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub params: Vec<KeyValueEntry>,
+    #[serde(default = "default_preview_headers")]
+    pub headers: Vec<KeyValueEntry>,
+    #[serde(default = "default_body_raw")]
+    pub body_type: String,
+    #[serde(default = "default_preview_raw_sub_label")]
+    pub raw_sub_label: String,
+    #[serde(default)]
+    pub raw_body: String,
+    #[serde(default = "default_kv_row")]
+    pub form_data: Vec<KeyValueEntry>,
+    #[serde(default = "default_kv_row")]
+    pub urlencoded: Vec<KeyValueEntry>,
+    #[serde(default)]
+    pub graphql_body: String,
+    #[serde(default)]
+    pub file_prefix: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PolicyPreviewState {
@@ -195,6 +223,8 @@ pub struct PolicyPreviewState {
     pub auto_download: bool,
     #[serde(default = "default_true")]
     pub auto_switch: bool,
+    #[serde(default)]
+    pub preset_drafts: HashMap<String, PolicyPreviewPresetDraft>,
 }
 
 impl Default for PolicyPreviewState {
@@ -215,6 +245,7 @@ impl Default for PolicyPreviewState {
             file_prefix: default_file_prefix(),
             auto_download: true,
             auto_switch: true,
+            preset_drafts: HashMap::new(),
         }
     }
 }
@@ -831,6 +862,38 @@ mod tests {
 
         let mut cfg = init;
         cfg.preview.timeout_ms = 999_999;
+        cfg.preview.preset_drafts.insert(
+            "guarantee".to_string(),
+            PolicyPreviewPresetDraft {
+                method: "POST".to_string(),
+                url: "http://10.0.0.1/customGuarantee".to_string(),
+                params: Vec::new(),
+                headers: default_preview_headers(),
+                body_type: "raw".to_string(),
+                raw_sub_label: "JSON".to_string(),
+                raw_body: "{\"policyNo\":\"CUSTOM-G-1\"}".to_string(),
+                form_data: default_kv_row(),
+                urlencoded: default_kv_row(),
+                graphql_body: String::new(),
+                file_prefix: "自定义保函".to_string(),
+            },
+        );
+        cfg.preview.preset_drafts.insert(
+            "policy".to_string(),
+            PolicyPreviewPresetDraft {
+                method: "POST".to_string(),
+                url: "http://10.0.0.1/customPolicy".to_string(),
+                params: Vec::new(),
+                headers: default_preview_headers(),
+                body_type: "raw".to_string(),
+                raw_sub_label: "JSON".to_string(),
+                raw_body: "{\"policyNo\":\"CUSTOM-P-2\"}".to_string(),
+                form_data: default_kv_row(),
+                urlencoded: default_kv_row(),
+                graphql_body: String::new(),
+                file_prefix: "自定义保单".to_string(),
+            },
+        );
         cfg.pipeline.timeout_sec = 0;
         cfg.history = (0..25)
             .map(|i| PolicyHistoryItem {
@@ -850,6 +913,14 @@ mod tests {
         let reloaded = load_policy_tools_config_from_root(dir.path()).unwrap();
         assert_eq!(reloaded.history.len(), 20);
         assert_eq!(reloaded.history[0].id, "h-0");
+        assert_eq!(
+            reloaded.preview.preset_drafts.get("guarantee").unwrap().raw_body,
+            "{\"policyNo\":\"CUSTOM-G-1\"}"
+        );
+        assert_eq!(
+            reloaded.preview.preset_drafts.get("policy").unwrap().raw_body,
+            "{\"policyNo\":\"CUSTOM-P-2\"}"
+        );
     }
 
     #[test]

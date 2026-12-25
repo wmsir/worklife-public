@@ -21,8 +21,6 @@ import { toast } from "sonner";
 import { PolicyPdfPreview } from "../components/PolicyPdfPreview";
 import { api } from "../lib/api";
 import {
-  GUARANTEE_PRESET,
-  POLICY_PRESET,
   RAW_SUBTYPE_OPTIONS,
   defaultPolicyPreviewState,
   defaultPolicyToolsConfig,
@@ -31,6 +29,10 @@ import {
   foldBase64InJson,
   formatCompactTimestamp,
   getRawSubContentType,
+  normalizePolicyPresetKey,
+  resetCurrentPresetDraft,
+  switchPolicyPreviewPreset,
+  syncActivePresetDraft,
 } from "../lib/policyTools";
 import type {
   PolicyBodyType,
@@ -61,23 +63,84 @@ export function WorkPolicyPreviewPage() {
   const [suggestedFileName, setSuggestedFileName] = useState("电子保函.pdf");
   const [resWrap, setResWrap] = useState(true);
 
+  const hydratedRef = useRef(false);
+  const dirtyRef = useRef(false);
+  const toolsConfigRef = useRef(toolsConfig);
+  const previewRef = useRef(preview);
+
+  useEffect(() => {
+    toolsConfigRef.current = toolsConfig;
+  }, [toolsConfig]);
+
+  useEffect(() => {
+    previewRef.current = preview;
+  }, [preview]);
+
   useEffect(() => {
     let active = true;
     void api
       .getPolicyToolsConfig()
       .then((cfg) => {
         if (!active) return;
-        setToolsConfig(cfg);
-        setPreview(cfg.preview);
-        setTimeoutInput(String(cfg.preview.timeoutMs));
+        const syncedPreview = syncActivePresetDraft(cfg.preview);
+        const syncedCfg: PolicyToolsConfig = { ...cfg, preview: syncedPreview };
+        toolsConfigRef.current = syncedCfg;
+        previewRef.current = syncedPreview;
+        setToolsConfig(syncedCfg);
+        setPreview(syncedPreview);
+        setTimeoutInput(String(syncedPreview.timeoutMs));
+        hydratedRef.current = true;
       })
       .catch(() => {
-        // fallback to defaults
+        if (active) {
+          hydratedRef.current = true;
+        }
       });
     return () => {
       active = false;
+      if (hydratedRef.current && dirtyRef.current) {
+        dirtyRef.current = false;
+        const latestPreview = syncActivePresetDraft(previewRef.current);
+        void api
+          .savePolicyToolsConfig({
+            ...toolsConfigRef.current,
+            preview: latestPreview,
+          })
+          .catch(() => {});
+      }
     };
   }, []);
+
+  const updatePreview = useCallback(
+    (updater: (prev: PolicyPreviewState) => PolicyPreviewState) => {
+      dirtyRef.current = true;
+      setPreview((prev) => syncActivePresetDraft(updater(prev)));
+    },
+    [],
+  );
+
+  // 自动防抖持久化最新修改值，切换页面或重启应用后仍以最新修改值为准
+  useEffect(() => {
+    if (!hydratedRef.current || !dirtyRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (!dirtyRef.current) return;
+      dirtyRef.current = false;
+      const latestPreview = syncActivePresetDraft(previewRef.current);
+      const payload: PolicyToolsConfig = {
+        ...toolsConfigRef.current,
+        preview: latestPreview,
+      };
+      toolsConfigRef.current = payload;
+      void api
+        .savePolicyToolsConfig(payload)
+        .then((saved) => {
+          toolsConfigRef.current = saved;
+          setToolsConfig(saved);
+        })
+        .catch(() => {});
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [preview]);
 
   const enabledHeaderCount = useMemo(
     () => preview.headers.filter((h) => h.on && h.key.trim()).length,
@@ -130,15 +193,39 @@ export function WorkPolicyPreviewPage() {
     return [{ on: true, key: "Content-Type", value: ct }, ...next];
   };
 
+  const persistSnapshot = useCallback(
+    async (nextPreview: PolicyPreviewState, histItem?: PolicyHistoryItem) => {
+      const syncedPreview = syncActivePresetDraft(nextPreview);
+      const baseCfg = toolsConfigRef.current;
+      const nextHistory = histItem
+        ? [histItem, ...baseCfg.history.filter((h) => h.id !== histItem.id)].slice(0, 20)
+        : baseCfg.history;
+      const payload: PolicyToolsConfig = {
+        ...baseCfg,
+        preview: syncedPreview,
+        history: nextHistory,
+      };
+      dirtyRef.current = false;
+      toolsConfigRef.current = payload;
+      setToolsConfig(payload);
+      try {
+        const saved = await api.savePolicyToolsConfig(payload);
+        toolsConfigRef.current = saved;
+        setToolsConfig(saved);
+      } catch {
+        // non-blocking persistence
+      }
+    },
+    [],
+  );
+
   const handleSwitchBusinessPreset = (preset: "guarantee" | "policy") => {
-    const src = preset === "policy" ? POLICY_PRESET : GUARANTEE_PRESET;
-    setPreview((prev) => ({
-      ...prev,
-      preset: src.preset,
-      url: src.url,
-      rawBody: src.rawBody,
-      filePrefix: src.filePrefix,
-    }));
+    const nextPreview = switchPolicyPreviewPreset(previewRef.current, preset);
+    previewRef.current = nextPreview;
+    setPreview(nextPreview);
+    if (hydratedRef.current) {
+      void persistSnapshot(nextPreview);
+    }
   };
 
   const handleBodyTypeChange = (nextType: PolicyBodyType) => {
@@ -149,7 +236,7 @@ export function WorkPolicyPreviewPage() {
     else if (nextType === "binary") ct = "application/octet-stream";
     else if (nextType === "graphql") ct = "application/json";
 
-    setPreview((prev) => ({
+    updatePreview((prev) => ({
       ...prev,
       bodyType: nextType,
       headers: updateHeadersContentType(prev.headers, ct),
@@ -158,7 +245,7 @@ export function WorkPolicyPreviewPage() {
 
   const handleRawSubChange = (label: PolicyRawSubLabel) => {
     const ct = getRawSubContentType(label);
-    setPreview((prev) => ({
+    updatePreview((prev) => ({
       ...prev,
       rawSubLabel: label,
       headers: updateHeadersContentType(prev.headers, ct),
@@ -168,7 +255,7 @@ export function WorkPolicyPreviewPage() {
   const handleFormatRawBody = () => {
     try {
       const formatted = JSON.stringify(JSON.parse(preview.rawBody), null, 4);
-      setPreview((prev) => ({ ...prev, rawBody: formatted }));
+      updatePreview((prev) => ({ ...prev, rawBody: formatted }));
     } catch {
       toast.warning("当前 Body 不是合法 JSON，无法格式化");
     }
@@ -189,40 +276,26 @@ export function WorkPolicyPreviewPage() {
   };
 
   const handleReset = () => {
-    const def = defaultPolicyPreviewState();
-    setPreview(def);
-    setTimeoutInput(String(def.timeoutMs));
+    const curKey = normalizePolicyPresetKey(previewRef.current.preset);
+    const nextPreview = resetCurrentPresetDraft(previewRef.current);
+    previewRef.current = nextPreview;
+    setPreview(nextPreview);
+    setTimeoutInput(String(nextPreview.timeoutMs));
     setBinaryFilePath("");
     setResponse(null);
     setErrorMsg(null);
-    toast.success("已重置为默认电子保函调试参数");
+    if (hydratedRef.current) {
+      void persistSnapshot(nextPreview);
+    }
+    toast.success(
+      `已重置当前「${curKey === "policy" ? "电子保单" : "电子保函"}」为默认调试参数`,
+    );
   };
 
   const handleClearResult = () => {
     setResponse(null);
     setErrorMsg(null);
   };
-
-  const persistSnapshot = useCallback(
-    async (nextPreview: PolicyPreviewState, histItem?: PolicyHistoryItem) => {
-      const nextHistory = histItem
-        ? [histItem, ...toolsConfig.history.filter((h) => h.id !== histItem.id)].slice(0, 20)
-        : toolsConfig.history;
-      const payload: PolicyToolsConfig = {
-        ...toolsConfig,
-        preview: nextPreview,
-        history: nextHistory,
-      };
-      setToolsConfig(payload);
-      try {
-        const saved = await api.savePolicyToolsConfig(payload);
-        setToolsConfig(saved);
-      } catch {
-        // non-blocking persistence
-      }
-    },
-    [toolsConfig],
-  );
 
   const handleSend = useCallback(async () => {
     const url = preview.url.trim();
@@ -236,10 +309,11 @@ export function WorkPolicyPreviewPage() {
         ? Math.min(120000, Math.round(parsedTimeout))
         : preview.timeoutMs || 30000;
     setTimeoutInput(String(effectiveTimeoutMs));
-    const snapshotPreview: PolicyPreviewState = {
+    const snapshotPreview: PolicyPreviewState = syncActivePresetDraft({
       ...preview,
       timeoutMs: effectiveTimeoutMs,
-    };
+    });
+    previewRef.current = snapshotPreview;
     setPreview(snapshotPreview);
 
     setSending(true);
@@ -356,7 +430,7 @@ export function WorkPolicyPreviewPage() {
     idx: number,
     patch: Partial<PolicyKvEntry>,
   ) => {
-    setPreview((prev) => {
+    updatePreview((prev) => {
       const next = [...prev[listKey]];
       if (!next[idx]) return prev;
       next[idx] = { ...next[idx], ...patch };
@@ -365,7 +439,7 @@ export function WorkPolicyPreviewPage() {
   };
 
   const addKvRow = (listKey: "params" | "headers" | "formData" | "urlencoded") => {
-    setPreview((prev) => ({
+    updatePreview((prev) => ({
       ...prev,
       [listKey]: [...prev[listKey], { on: true, key: "", value: "" }],
     }));
@@ -375,7 +449,7 @@ export function WorkPolicyPreviewPage() {
     listKey: "params" | "headers" | "formData" | "urlencoded",
     idx: number,
   ) => {
-    setPreview((prev) => ({
+    updatePreview((prev) => ({
       ...prev,
       [listKey]: prev[listKey].filter((_, i) => i !== idx),
     }));
@@ -544,7 +618,7 @@ export function WorkPolicyPreviewPage() {
               <div className="flex gap-1.5">
                 <select
                   value={preview.method}
-                  onChange={(e) => setPreview((p) => ({ ...p, method: e.target.value }))}
+                  onChange={(e) => updatePreview((p) => ({ ...p, method: e.target.value }))}
                   className="w-24 shrink-0 rounded-lg border border-slate-200 bg-orange-50 px-2 py-2 text-center font-mono text-xs font-bold text-orange-700 focus:border-blue-500 focus:outline-none"
                 >
                   {["POST", "GET", "PUT", "PATCH", "DELETE"].map((m) => (
@@ -556,7 +630,7 @@ export function WorkPolicyPreviewPage() {
                 <input
                   type="url"
                   value={preview.url}
-                  onChange={(e) => setPreview((p) => ({ ...p, url: e.target.value }))}
+                  onChange={(e) => updatePreview((p) => ({ ...p, url: e.target.value }))}
                   placeholder="http://9.23.28.27:8080/..."
                   className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2.5 py-2 font-mono text-[11px] text-slate-800 focus:border-blue-500 focus:outline-none"
                 />
@@ -701,7 +775,7 @@ export function WorkPolicyPreviewPage() {
                           rows={9}
                           value={preview.rawBody}
                           onChange={(e) =>
-                            setPreview((p) => ({ ...p, rawBody: e.target.value }))
+                            updatePreview((p) => ({ ...p, rawBody: e.target.value }))
                           }
                           className="w-full resize-y bg-slate-50/70 p-2.5 font-mono text-[11.5px] leading-relaxed text-slate-800 focus:bg-white focus:outline-none"
                         />
@@ -748,7 +822,7 @@ export function WorkPolicyPreviewPage() {
                           rows={7}
                           value={preview.graphqlBody}
                           onChange={(e) =>
-                            setPreview((p) => ({ ...p, graphqlBody: e.target.value }))
+                            updatePreview((p) => ({ ...p, graphqlBody: e.target.value }))
                           }
                           placeholder="query { }"
                           className="w-full resize-y bg-slate-50/70 p-2.5 font-mono text-[11.5px] leading-relaxed text-slate-800 focus:bg-white focus:outline-none"
@@ -783,7 +857,7 @@ export function WorkPolicyPreviewPage() {
                         }
                         const clamped = Math.max(1000, Math.min(120000, Math.round(n)));
                         setTimeoutInput(String(clamped));
-                        setPreview((p) => ({ ...p, timeoutMs: clamped }));
+                        updatePreview((p) => ({ ...p, timeoutMs: clamped }));
                       }}
                       className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] focus:border-blue-500 focus:outline-none"
                     />
@@ -794,7 +868,7 @@ export function WorkPolicyPreviewPage() {
                       type="text"
                       value={preview.filePrefix}
                       onChange={(e) =>
-                        setPreview((p) => ({ ...p, filePrefix: e.target.value }))
+                        updatePreview((p) => ({ ...p, filePrefix: e.target.value }))
                       }
                       placeholder="电子保函"
                       className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] focus:border-blue-500 focus:outline-none"
@@ -807,7 +881,7 @@ export function WorkPolicyPreviewPage() {
                     type="checkbox"
                     checked={preview.autoDownload}
                     onChange={(e) =>
-                      setPreview((p) => ({ ...p, autoDownload: e.target.checked }))
+                      updatePreview((p) => ({ ...p, autoDownload: e.target.checked }))
                     }
                     className="rounded border-slate-300 text-blue-600"
                   />
@@ -818,7 +892,7 @@ export function WorkPolicyPreviewPage() {
                     type="checkbox"
                     checked={preview.autoSwitch}
                     onChange={(e) =>
-                      setPreview((p) => ({ ...p, autoSwitch: e.target.checked }))
+                      updatePreview((p) => ({ ...p, autoSwitch: e.target.checked }))
                     }
                     className="rounded border-slate-300 text-blue-600"
                   />
@@ -840,7 +914,7 @@ export function WorkPolicyPreviewPage() {
                       key={h.id}
                       type="button"
                       onClick={() => {
-                        setPreview((p) => ({
+                        updatePreview((p) => ({
                           ...p,
                           url: h.url || p.url,
                         }));

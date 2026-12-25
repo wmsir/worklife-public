@@ -2,6 +2,14 @@
 
 All notable changes to **LifeWork Studio** are documented in this file.
 
+## [0.9.2] - 2026-12-25 (Preserve Policy Preview Edits Across Business Type Switches)
+
+### Fixed
+- **Per-Business-Type Persistent Drafts in Policy Preview (`/work/policy-preview`)**:
+  - Switching between **电子保函** (`guarantee`) and **电子保单** (`policy`) now saves the current type's latest edits and restores the target type's latest modified values (URL, Method, Params, Headers, Body, File Prefix) instead of overwriting back to initial factory defaults.
+  - Added `presetDrafts` persistence to `policy_tools_config.json` (`src-tauri/src/policy_tools.rs`) plus automatic debounced + unmount persistence so edits survive page switches and app restarts.
+  - Clicking **「重置」** now resets only the currently active business type while preserving the other business type's saved modifications.
+
 ## [0.9.1] - 2026-12-24 (One-Click Git Commit Message Copy Across All Task Views)
 
 ### Improved

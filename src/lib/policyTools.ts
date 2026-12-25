@@ -1,6 +1,7 @@
 import type {
   PolicyKvEntry,
   PolicyPipelineState,
+  PolicyPreviewPresetDraft,
   PolicyPreviewState,
   PolicyRawSubLabel,
   PolicyToolsConfig,
@@ -60,8 +61,155 @@ export function defaultPreviewHeaders(): PolicyKvEntry[] {
   ];
 }
 
-export function defaultPolicyPreviewState(): PolicyPreviewState {
+export function normalizePolicyPresetKey(preset?: string): "guarantee" | "policy" {
+  return preset === "policy" ? "policy" : "guarantee";
+}
+
+function cloneKvEntries(list: PolicyKvEntry[]): PolicyKvEntry[] {
+  return list.map((item) => ({ ...item }));
+}
+
+export function extractPresetDraft(preview: PolicyPreviewState): PolicyPreviewPresetDraft {
   return {
+    method: preview.method,
+    url: preview.url,
+    params: cloneKvEntries(preview.params),
+    headers: cloneKvEntries(preview.headers),
+    bodyType: preview.bodyType,
+    rawSubLabel: preview.rawSubLabel,
+    rawBody: preview.rawBody,
+    formData: cloneKvEntries(preview.formData),
+    urlencoded: cloneKvEntries(preview.urlencoded),
+    graphqlBody: preview.graphqlBody,
+    filePrefix: preview.filePrefix,
+  };
+}
+
+export function defaultPresetDraftFor(
+  preset: "guarantee" | "policy",
+  base?: PolicyPreviewState,
+): PolicyPreviewPresetDraft {
+  const src = preset === "policy" ? POLICY_PRESET : GUARANTEE_PRESET;
+  return {
+    method: base?.method || "POST",
+    url: src.url,
+    params: base ? cloneKvEntries(base.params) : [],
+    headers: base ? cloneKvEntries(base.headers) : defaultPreviewHeaders(),
+    bodyType: base?.bodyType || "raw",
+    rawSubLabel: base?.rawSubLabel || "Text",
+    rawBody: src.rawBody,
+    formData: base ? cloneKvEntries(base.formData) : [{ on: true, key: "", value: "" }],
+    urlencoded: base ? cloneKvEntries(base.urlencoded) : [{ on: true, key: "", value: "" }],
+    graphqlBody: base?.graphqlBody || "",
+    filePrefix: src.filePrefix,
+  };
+}
+
+/**
+ * 同步当前激活业务类型的最新修改值到 presetDrafts，确保切换或重启后均以最新修改值为准。
+ */
+export function syncActivePresetDraft(preview: PolicyPreviewState): PolicyPreviewState {
+  const key = normalizePolicyPresetKey(preview.preset);
+  return {
+    ...preview,
+    preset: key,
+    presetDrafts: {
+      ...(preview.presetDrafts ?? {}),
+      [key]: extractPresetDraft(preview),
+    },
+  };
+}
+
+/**
+ * 切换业务类型（电子保函 <-> 电子保单）：
+ * 先保存当前业务类型的最新修改值，再恢复目标业务类型最近一次修改后的内容；
+ * 仅在目标业务类型从未保存过草稿时才回退到默认模板。
+ */
+export function switchPolicyPreviewPreset(
+  prev: PolicyPreviewState,
+  nextPreset: "guarantee" | "policy",
+): PolicyPreviewState {
+  const prevKey = normalizePolicyPresetKey(prev.preset);
+  if (prevKey === nextPreset) {
+    return syncActivePresetDraft(prev);
+  }
+  const nextDrafts: Record<string, PolicyPreviewPresetDraft> = {
+    ...(prev.presetDrafts ?? {}),
+    [prevKey]: extractPresetDraft(prev),
+  };
+  const existingTarget = nextDrafts[nextPreset];
+  const targetDraft = existingTarget
+    ? {
+        ...existingTarget,
+        params: cloneKvEntries(existingTarget.params ?? []),
+        headers: cloneKvEntries(
+          existingTarget.headers?.length ? existingTarget.headers : prev.headers,
+        ),
+        formData: cloneKvEntries(
+          existingTarget.formData?.length
+            ? existingTarget.formData
+            : [{ on: true, key: "", value: "" }],
+        ),
+        urlencoded: cloneKvEntries(
+          existingTarget.urlencoded?.length
+            ? existingTarget.urlencoded
+            : [{ on: true, key: "", value: "" }],
+        ),
+      }
+    : defaultPresetDraftFor(nextPreset, prev);
+
+  nextDrafts[nextPreset] = targetDraft;
+
+  return {
+    ...prev,
+    preset: nextPreset,
+    method: targetDraft.method,
+    url: targetDraft.url,
+    params: targetDraft.params,
+    headers: targetDraft.headers,
+    bodyType: targetDraft.bodyType,
+    rawSubLabel: targetDraft.rawSubLabel,
+    rawBody: targetDraft.rawBody,
+    formData: targetDraft.formData,
+    urlencoded: targetDraft.urlencoded,
+    graphqlBody: targetDraft.graphqlBody,
+    filePrefix: targetDraft.filePrefix,
+    presetDrafts: nextDrafts,
+  };
+}
+
+/**
+ * 仅重置当前选中的业务类型到默认初始值，不清除另一个业务类型已保存的修改内容。
+ */
+export function resetCurrentPresetDraft(prev: PolicyPreviewState): PolicyPreviewState {
+  const curKey = normalizePolicyPresetKey(prev.preset);
+  const fresh = defaultPresetDraftFor(curKey);
+  return {
+    ...prev,
+    preset: curKey,
+    method: fresh.method,
+    url: fresh.url,
+    params: fresh.params,
+    headers: fresh.headers,
+    bodyType: fresh.bodyType,
+    rawSubLabel: fresh.rawSubLabel,
+    rawBody: fresh.rawBody,
+    formData: fresh.formData,
+    urlencoded: fresh.urlencoded,
+    graphqlBody: fresh.graphqlBody,
+    timeoutMs: 30000,
+    filePrefix: fresh.filePrefix,
+    autoDownload: true,
+    autoSwitch: true,
+    presetDrafts: {
+      ...(prev.presetDrafts ?? {}),
+      [curKey]: fresh,
+    },
+  };
+}
+
+export function defaultPolicyPreviewState(): PolicyPreviewState {
+  const base: PolicyPreviewState = {
     preset: GUARANTEE_PRESET.preset,
     method: "POST",
     url: GUARANTEE_PRESET.url,
@@ -77,7 +225,9 @@ export function defaultPolicyPreviewState(): PolicyPreviewState {
     filePrefix: GUARANTEE_PRESET.filePrefix,
     autoDownload: true,
     autoSwitch: true,
+    presetDrafts: {},
   };
+  return syncActivePresetDraft(base);
 }
 
 export function defaultPolicyPipelineState(): PolicyPipelineState {
