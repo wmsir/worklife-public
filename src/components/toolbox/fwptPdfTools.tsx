@@ -1,7 +1,24 @@
 import { useRef, useState } from "react";
 import { PDFDocument } from "pdf-lib";
-import { ArrowDown, ArrowUp, Copy, Download, ShieldCheck, Trash2, Upload } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ClipboardPaste,
+  Copy,
+  Download,
+  FileCode2,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { toast } from "sonner";
+import { PolicyPdfPreview } from "../PolicyPdfPreview";
+import {
+  type ParsedPolicyPdfResult,
+  decodeBase64ToBytes,
+  formatCompactTimestamp,
+  parsePolicyPdfInput,
+} from "../../lib/policyTools";
 import { copyToClipboard, downloadBlob, downloadTextFile, formatBytes } from "./helpers";
 
 function parsePageSpec(spec: string, totalPages: number): number[] {
@@ -386,6 +403,207 @@ function PdfMetadataSanitizerTool() {
   );
 }
 
+/* ==================== 52. 电子保单/保函 JSON & Base64 转 PDF ==================== */
+function PdfBase64ParserTool() {
+  const [rawInput, setRawInput] = useState("");
+  const [prefix, setPrefix] = useState<"电子保单" | "电子保函" | string>("电子保单");
+  const [parsed, setParsed] = useState<ParsedPolicyPdfResult | null>(null);
+  const [exactPages, setExactPages] = useState<number | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const runParse = async (text: string) => {
+    const res = parsePolicyPdfInput(text);
+    setParsed(res);
+    setExactPages(null);
+    if (!res.ok) {
+      toast.error(res.error || "解析 PDF 失败");
+      return;
+    }
+    try {
+      const { bytes } = decodeBase64ToBytes(res.pdfBase64);
+      const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      setExactPages(doc.getPageCount());
+    } catch {
+      // fallback to lightweight estimate
+    }
+    if (res.truncatedLikely) {
+      toast.warning("已解码 PDF，但检测到尾部缺少 %%EOF，内容可能被截断");
+    } else if (!res.isPdfHeader) {
+      toast.warning("Base64 解码完成，但内容未以 %PDF- 开头");
+    } else {
+      toast.success(`已解析为 PDF（${formatBytes(res.pdfBytesLen)}）`);
+    }
+  };
+
+  const handlePasteClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        toast.warning("剪贴板为空");
+        return;
+      }
+      setRawInput(text);
+      void runParse(text);
+    } catch (e) {
+      toast.error(`读取剪贴板失败: ${String(e)}`);
+    }
+  };
+
+  const handleImportFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setRawInput(text);
+      void runParse(text);
+    } catch (e) {
+      toast.error(`读取文件失败: ${String(e)}`);
+    }
+  };
+
+  const suggestedName = (() => {
+    const cleanPrefix = (prefix || "电子保单").trim() || "电子保单";
+    const ts = formatCompactTimestamp();
+    return parsed?.policyNo
+      ? `${cleanPrefix}-${parsed.policyNo}-${ts}.pdf`
+      : `${cleanPrefix}-${ts}.pdf`;
+  })();
+
+  return (
+    <div className="space-y-3 text-xs">
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".json,.txt,.log,.b64,application/json,text/plain"
+        className="hidden"
+        onChange={(e) => void handleImportFile(e.target.files?.[0])}
+      />
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void handlePasteClipboard()}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 font-medium text-white hover:bg-blue-700"
+        >
+          <ClipboardPaste className="h-3.5 w-3.5" />
+          <span>从剪贴板粘贴并解析</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => fileRef.current?.click()}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 font-medium text-slate-700 hover:bg-slate-50"
+        >
+          <Upload className="h-3.5 w-3.5" />
+          <span>导入 JSON / TXT 文件</span>
+        </button>
+        <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1">
+          <span className="text-[11px] text-slate-500">命名前缀</span>
+          {(["电子保单", "电子保函"] as const).map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => setPrefix(p)}
+              className={`rounded-lg px-2 py-0.5 text-[11px] font-medium ${
+                prefix === p ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-white"
+              }`}
+            >
+              {p}
+            </button>
+          ))}
+          <input
+            type="text"
+            value={prefix}
+            onChange={(e) => setPrefix(e.target.value)}
+            className="w-20 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-500 focus:outline-none"
+          />
+        </div>
+        {rawInput && (
+          <button
+            type="button"
+            onClick={() => {
+              setRawInput("");
+              setParsed(null);
+              setExactPages(null);
+            }}
+            className="ml-auto inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-500 hover:bg-slate-50"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>清空</span>
+          </button>
+        )}
+      </div>
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-3 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+            <FileCode2 className="h-3.5 w-3.5 text-blue-600" />
+            <span>粘贴电子保单 / 保函响应 JSON 或纯 Base64（支持 base64FileData / fileData / pdfBase64 / Data URI）</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void runParse(rawInput)}
+            className="rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700"
+          >
+            解析为 PDF
+          </button>
+        </div>
+        <textarea
+          rows={5}
+          value={rawInput}
+          onChange={(e) => setRawInput(e.target.value)}
+          onPaste={(e) => {
+            const pasted = e.clipboardData.getData("text");
+            if (pasted && pasted.trim().length >= 32) {
+              window.setTimeout(() => void runParse(pasted), 0);
+            }
+          }}
+          placeholder='例如：{"responseCode": "0000", "errorMessage": "success", "base64FileData": "JVBERi0xLjQK..."}'
+          className="w-full resize-y rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 font-mono text-[11px] leading-relaxed text-slate-800 focus:border-blue-500 focus:bg-white focus:outline-none"
+        />
+
+        {parsed && !parsed.ok && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-red-700">
+            {parsed.error}
+          </div>
+        )}
+
+        {parsed?.ok && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {parsed.matchedField && (
+              <span className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-mono font-medium text-blue-700">
+                字段: {parsed.matchedField}
+              </span>
+            )}
+            {parsed.responseCode && (
+              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono font-medium text-emerald-700">
+                code: {parsed.responseCode}
+                {parsed.errorMessage ? ` · ${parsed.errorMessage}` : ""}
+              </span>
+            )}
+            {parsed.policyNo && (
+              <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 font-mono font-medium text-indigo-700">
+                单号: {parsed.policyNo}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="flex h-[560px] flex-col rounded-2xl border border-slate-200 bg-white p-3">
+        <PolicyPdfPreview
+          pdfBase64={parsed?.ok ? parsed.pdfBase64 : null}
+          pdfBytesLen={parsed?.ok ? parsed.pdfBytesLen : undefined}
+          pdfSource={parsed?.ok ? parsed.sourceType : undefined}
+          pageCountOverride={exactPages}
+          suggestedFileName={suggestedName}
+          hideArchiveDir
+          emptyTitle="粘贴 JSON 或 Base64 即刻在线渲染 PDF"
+          emptyDesc="自动提取 base64FileData / fileData / pdfBase64 或纯 Base64 字符串，纯本地解码零上传，支持全屏预览、系统阅读器打开与另存为 PDF。"
+        />
+      </div>
+    </div>
+  );
+}
+
 export function FwptPdfTool({ toolId }: { toolId: string }) {
   switch (toolId) {
     case "pdf-page-extractor":
@@ -396,6 +614,8 @@ export function FwptPdfTool({ toolId }: { toolId: string }) {
       return <PdfTextExtractorTool />;
     case "pdf-metadata-sanitizer":
       return <PdfMetadataSanitizerTool />;
+    case "pdf-base64-parser":
+      return <PdfBase64ParserTool />;
     default:
       return null;
   }

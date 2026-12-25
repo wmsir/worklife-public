@@ -544,24 +544,136 @@ pub fn save_policy_pdf_file_in_root(
     Ok(out_path.to_string_lossy().to_string())
 }
 
-fn extract_json_string(val: &Value, keys: &[&str]) -> Option<String> {
-    for k in keys {
-        if let Some(s) = val.get(*k).and_then(|v| v.as_str()) {
-            let t = s.trim();
-            if !t.is_empty() {
-                return Some(t.to_string());
+fn extract_json_string_recursive(val: &Value, keys: &[&str], depth: usize) -> Option<String> {
+    if depth > 8 {
+        return None;
+    }
+    match val {
+        Value::Object(map) => {
+            for k in keys {
+                if let Some(s) = map.get(*k).and_then(|v| v.as_str()) {
+                    let t = s.trim();
+                    if !t.is_empty() {
+                        return Some(t.to_string());
+                    }
+                }
             }
+            for v in map.values() {
+                if v.is_object() || v.is_array() {
+                    if let Some(hit) = extract_json_string_recursive(v, keys, depth + 1) {
+                        return Some(hit);
+                    }
+                }
+            }
+            None
         }
-        if let Some(data_obj) = val.get("data") {
-            if let Some(s) = data_obj.get(*k).and_then(|v| v.as_str()) {
-                let t = s.trim();
-                if !t.is_empty() {
-                    return Some(t.to_string());
+        Value::Array(arr) => {
+            for item in arr {
+                if let Some(hit) = extract_json_string_recursive(item, keys, depth + 1) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn find_pdf_base64_value_recursive(val: &Value, depth: usize) -> Option<String> {
+    if depth > 8 {
+        return None;
+    }
+    match val {
+        Value::Object(map) => {
+            for v in map.values() {
+                if let Some(s) = v.as_str() {
+                    let t = s.trim();
+                    if t.len() >= 24
+                        && (t.starts_with("JVBERi0")
+                            || t.to_ascii_lowercase()
+                                .starts_with("data:application/pdf;base64,"))
+                    {
+                        return Some(t.to_string());
+                    }
+                }
+            }
+            for v in map.values() {
+                if v.is_object() || v.is_array() {
+                    if let Some(hit) = find_pdf_base64_value_recursive(v, depth + 1) {
+                        return Some(hit);
+                    }
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                if let Some(hit) = find_pdf_base64_value_recursive(item, depth + 1) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn extract_json_string(val: &Value, keys: &[&str]) -> Option<String> {
+    extract_json_string_recursive(val, keys, 0)
+}
+
+fn extract_pdf_base64_from_text(body_text: &str) -> (Option<String>, Option<String>) {
+    const PDF_KEYS: &[&str] = &[
+        "base64FileData",
+        "fileData",
+        "pdfBase64",
+        "fileBase64",
+        "pdfData",
+        "elecPolicyData",
+        "guaranteeData",
+        "policyFileData",
+        "fileContent",
+        "base64",
+        "content",
+        "pdf",
+        "data",
+    ];
+    const POLICY_KEYS: &[&str] = &[
+        "policyNo",
+        "policyno",
+        "policy_no",
+        "businessNo",
+        "guaranteeNo",
+    ];
+
+    let trimmed = body_text.trim_start_matches('\u{feff}').trim();
+    if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+        let pno = extract_json_string(&parsed, POLICY_KEYS);
+        let b64 = extract_json_string(&parsed, PDF_KEYS)
+            .or_else(|| find_pdf_base64_value_recursive(&parsed, 0));
+        return (pno, b64);
+    }
+
+    // Fallback for responses with unescaped newlines inside base64FileData or surrounding noise
+    for key in PDF_KEYS {
+        let needle = format!("\"{key}\"");
+        if let Some(pos) = trimmed.find(&needle) {
+            let after_key = &trimmed[pos + needle.len()..];
+            if let Some(colon) = after_key.find(':') {
+                let after_colon = after_key[colon + 1..].trim_start();
+                if let Some(rest) = after_colon.strip_prefix('"') {
+                    if let Some(end_quote) = rest.find('"') {
+                        let candidate = rest[..end_quote].trim();
+                        if candidate.len() >= 16 {
+                            return (None, Some(candidate.replace("\\/", "/")));
+                        }
+                    }
                 }
             }
         }
     }
-    None
+
+    (None, None)
 }
 
 pub async fn execute_policy_http_request(req: PolicyHttpRequest) -> Result<PolicyHttpResponse, String> {
@@ -727,21 +839,23 @@ pub async fn execute_policy_http_request(req: PolicyHttpRequest) -> Result<Polic
     let mut pdf_source = String::new();
     let mut pdf_base64 = None;
     let mut pdf_bytes_len = 0usize;
-    let mut extracted_policy_no = None;
 
-    if let Ok(parsed) = serde_json::from_str::<Value>(&body_text) {
-        extracted_policy_no =
-            extract_json_string(&parsed, &["policyNo", "policyno", "policy_no", "businessNo"]);
-        if let Some(raw_b64) =
-            extract_json_string(&parsed, &["base64FileData", "fileData", "pdfBase64"])
-        {
-            if let Ok(decoded) = base64_decode(&raw_b64) {
-                if !decoded.is_empty() {
-                    is_pdf = true;
-                    pdf_source = "base64_json".to_string();
-                    pdf_bytes_len = decoded.len();
-                    pdf_base64 = Some(base64_encode(&decoded));
-                }
+    let (extracted_policy_no, maybe_b64) = extract_pdf_base64_from_text(&body_text);
+    if let Some(raw_b64) = maybe_b64 {
+        if let Ok(decoded) = base64_decode(&raw_b64) {
+            if !decoded.is_empty() {
+                let pdf_offset = decoded
+                    .windows(5)
+                    .take(1024)
+                    .position(|w| w == b"%PDF-");
+                let final_bytes = match pdf_offset {
+                    Some(off) if off > 0 => &decoded[off..],
+                    _ => &decoded[..],
+                };
+                is_pdf = true;
+                pdf_source = "base64_json".to_string();
+                pdf_bytes_len = final_bytes.len();
+                pdf_base64 = Some(base64_encode(final_bytes));
             }
         }
     }
@@ -851,6 +965,37 @@ mod tests {
         let stripped = base64_decode("data:application/pdf;base64, JVBE Rg== \n").unwrap();
         assert_eq!(stripped, b"%PDF");
         assert!(base64_decode("not!valid@").is_err());
+    }
+
+    #[test]
+    fn test_extract_pdf_base64_from_text_variants() {
+        let sample_pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n";
+        let sample_b64 = base64_encode(sample_pdf);
+
+        // 1. Standard electronic policy/guarantee response JSON with UTF-8 BOM
+        let standard = format!(
+            "\u{feff}{{\"responseCode\":\"0000\",\"errorMessage\":\"success\",\"base64FileData\":\"{sample_b64}\"}}"
+        );
+        let (pno1, b64_1) = extract_pdf_base64_from_text(&standard);
+        assert!(pno1.is_none());
+        assert_eq!(base64_decode(b64_1.as_deref().unwrap()).unwrap(), sample_pdf);
+
+        // 2. Deeply nested JSON with custom key starting with JVBERi0
+        let nested = format!(
+            "{{\"data\":{{\"result\":{{\"policyNo\":\"66180720260001\",\"customField\":\"{sample_b64}\"}}}}}}"
+        );
+        let (pno2, b64_2) = extract_pdf_base64_from_text(&nested);
+        assert_eq!(pno2.as_deref(), Some("66180720260001"));
+        assert_eq!(base64_decode(b64_2.as_deref().unwrap()).unwrap(), sample_pdf);
+
+        // 3. Fallback when raw response contains unescaped newline inside base64FileData
+        let broken_json = format!(
+            "{{\"responseCode\":\"0000\",\"base64FileData\":\"{}\n{}\"}}",
+            &sample_b64[..12],
+            &sample_b64[12..]
+        );
+        let (_, b64_3) = extract_pdf_base64_from_text(&broken_json);
+        assert_eq!(base64_decode(b64_3.as_deref().unwrap()).unwrap(), sample_pdf);
     }
 
     #[test]

@@ -2,6 +2,16 @@
 
 All notable changes to **LifeWork Studio** are documented in this file.
 
+## [0.9.3] - 2026-12-25 (Direct Electronic Policy / Guarantee JSON & Base64 to PDF Parser)
+
+### Added
+- **Direct JSON / Base64 to PDF Parse Mode in Policy Preview (`/work/policy-preview`)**:
+  - Added a dedicated **「JSON / Base64 解析 PDF」** mode alongside **「API 接口调试」** so users can directly paste complete electronic policy/guarantee JSON responses (e.g. `{"responseCode":"0000","errorMessage":"success","base64FileData":"JVBERi0..."}`), Data URIs, or raw Base64 strings—or import/drag-and-drop `.json` / `.txt` files or 1-click paste from clipboard—to decode, preview, open in system reader, and save as PDF completely offline.
+  - Added smart recursive extraction (`parsePolicyPdfInput` in `src/lib/policyTools.ts` and `extract_pdf_base64_from_text` in `src-tauri/src/policy_tools.rs`) supporting `base64FileData`, `fileData`, `pdfBase64`, `fileBase64`, `pdfData`, `elecPolicyData`, `guaranteeData`, nested `data`/`result` structures, UTF-8 BOM stripping, URL-safe Base64, escaped slashes, and unescaped-newline fallback.
+  - Added PDF version detection, page count display, and `%%EOF` truncation warning banner inside `PolicyPdfPreview.tsx`, plus browser download fallback for Web/HarmonyOS builds.
+- **Universal Toolbox Tool (`pdf-base64-parser`)**:
+  - Added **「电子保单/保函 Base64 转 PDF」** to **常用百宝箱 → 文档与 PDF** (`src/components/toolbox/fwptPdfTools.tsx` & `toolRegistry.ts`) so any workspace (even with GS plugin disabled) can parse and save PDF Base64/JSON offline.
+
 ## [0.9.2] - 2026-12-25 (Preserve Policy Preview Edits Across Business Type Switches)
 
 ### Fixed

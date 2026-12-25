@@ -727,6 +727,27 @@ export const ALL_TOOLS: ToolDef[] = [
     desc: "查看 PDF 隐藏作者/软件/时间戳等元数据，一键彻底清空脱敏另存安全副本",
     keywords: ["pdf", "metadata", "sanitize", "元数据", "脱敏", "隐私"],
   },
+  {
+    id: "pdf-base64-parser",
+    name: "电子保单/保函 Base64 转 PDF",
+    shortName: "Base64 转 PDF",
+    category: "doc-pdf",
+    source: "persona",
+    personas: ["developer", "ops", "accountant", "life"],
+    emoji: "📄",
+    desc: "直接粘贴电子保单/保函 JSON（base64FileData）或纯 Base64 字符串，本地解析渲染 PDF 并另存下载",
+    keywords: [
+      "pdf",
+      "base64",
+      "json",
+      "base64FileData",
+      "电子保单",
+      "电子保函",
+      "保单解析",
+      "保函解析",
+      "解析pdf",
+    ],
+  },
 
   // ==================== 6. 数学与工程 (3 — FWPT) ====================
   {

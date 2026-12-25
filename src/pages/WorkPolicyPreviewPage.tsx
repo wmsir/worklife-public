@@ -4,7 +4,9 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   ArrowRight,
   CheckCircle2,
+  ClipboardPaste,
   Copy,
+  FileCode2,
   FileSearch,
   FolderOpen,
   History,
@@ -30,6 +32,7 @@ import {
   formatCompactTimestamp,
   getRawSubContentType,
   normalizePolicyPresetKey,
+  parsePolicyPdfInput,
   resetCurrentPresetDraft,
   switchPolicyPreviewPreset,
   syncActivePresetDraft,
@@ -53,9 +56,21 @@ export function WorkPolicyPreviewPage() {
   );
   const [timeoutInput, setTimeoutInput] = useState("30000");
 
+  const [workMode, setWorkMode] = useState<"api" | "parse">("api");
   const [reqTab, setReqTab] = useState<"params" | "headers" | "body">("body");
   const [resTab, setResTab] = useState<"response" | "preview">("response");
   const [binaryFilePath, setBinaryFilePath] = useState("");
+  const [pasteInput, setPasteInput] = useState("");
+  const [parseAutoRun, setParseAutoRun] = useState(true);
+  const [parseAutoSave, setParseAutoSave] = useState(false);
+  const [parseMeta, setParseMeta] = useState<{
+    matchedField: string | null;
+    responseCode: string | null;
+    errorMessage: string | null;
+    policyNo: string | null;
+    pageCountEstimate: number | null;
+  } | null>(null);
+  const parseFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [sending, setSending] = useState(false);
   const [response, setResponse] = useState<PolicyHttpResponse | null>(null);
@@ -295,6 +310,116 @@ export function WorkPolicyPreviewPage() {
   const handleClearResult = () => {
     setResponse(null);
     setErrorMsg(null);
+    setParseMeta(null);
+  };
+
+  const handleParseLocalJsonOrBase64 = useCallback(
+    (sourceText?: string) => {
+      const raw = typeof sourceText === "string" ? sourceText : pasteInput;
+      const t0 = performance.now();
+      const result = parsePolicyPdfInput(raw);
+      const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
+
+      if (!result.ok) {
+        setResponse(null);
+        setParseMeta(null);
+        setErrorMsg({ msg: result.error || "解析 PDF 失败", elapsedMs });
+        setResTab("response");
+        toast.error(result.error || "解析 PDF 失败");
+        return;
+      }
+
+      const curPreview = previewRef.current;
+      const prefix =
+        (curPreview.filePrefix || (curPreview.preset === "policy" ? "电子保单" : "电子保函")).trim() ||
+        "电子保单";
+      const ts = formatCompactTimestamp();
+      const fname = result.policyNo
+        ? `${prefix}-${result.policyNo}-${ts}.pdf`
+        : `${prefix}-${ts}.pdf`;
+      setSuggestedFileName(fname);
+      setParseMeta({
+        matchedField: result.matchedField,
+        responseCode: result.responseCode,
+        errorMessage: result.errorMessage,
+        policyNo: result.policyNo,
+        pageCountEstimate: result.pageCountEstimate,
+      });
+      setErrorMsg(null);
+      setResponse({
+        status: 200,
+        statusText: result.responseCode ? `LOCAL · ${result.responseCode}` : "LOCAL PARSE",
+        ok: true,
+        elapsedMs,
+        contentType:
+          result.sourceType === "base64_json" ? "application/json (本地解析)" : "application/pdf (本地解码)",
+        sizeBytes: result.pdfBytesLen,
+        headers: [],
+        bodyText: result.displayJson ?? raw,
+        isPdf: true,
+        pdfSource: result.sourceType,
+        pdfBase64: result.pdfBase64,
+        pdfBytesLen: result.pdfBytesLen,
+        extractedPolicyNo: result.policyNo,
+      });
+
+      if (curPreview.autoSwitch) {
+        setResTab("preview");
+      }
+
+      if (parseAutoSave) {
+        void api
+          .savePolicyPdfFile({
+            filename: fname,
+            pdfBase64: result.pdfBase64,
+          })
+          .then((savedPath) => {
+            toast.success(`已解析并保存 PDF：${fname}`, {
+              action: {
+                label: "打开文件",
+                onClick: () => {
+                  void api.openLocalPath(savedPath).catch((e) => toast.error(String(e)));
+                },
+              },
+            });
+          })
+          .catch((err) => {
+            toast.error(`自动保存 PDF 失败: ${String(err)}`);
+          });
+      } else if (result.truncatedLikely) {
+        toast.warning("已解码 PDF，但尾部缺少 %%EOF，原始 JSON / Base64 可能被截断");
+      } else if (!result.isPdfHeader) {
+        toast.warning("Base64 解码完成，但内容不以 %PDF- 开头");
+      } else {
+        toast.success(`解析成功：${fmtBytes(result.pdfBytesLen)}${result.pdfVersion ? ` · PDF ${result.pdfVersion}` : ""}`);
+      }
+    },
+    [pasteInput, parseAutoSave],
+  );
+
+  const handlePasteFromClipboardAndParse = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        toast.warning("剪贴板为空");
+        return;
+      }
+      setPasteInput(text);
+      handleParseLocalJsonOrBase64(text);
+    } catch (e) {
+      toast.error(`读取剪贴板失败: ${String(e)}`);
+    }
+  };
+
+  const handleImportParseFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setPasteInput(text);
+      handleParseLocalJsonOrBase64(text);
+    } catch (e) {
+      toast.error(`读取文件失败: ${String(e)}`);
+    }
   };
 
   const handleSend = useCallback(async () => {
@@ -319,6 +444,7 @@ export function WorkPolicyPreviewPage() {
     setSending(true);
     setResponse(null);
     setErrorMsg(null);
+    setParseMeta(null);
 
     const t0 = performance.now();
     try {
@@ -414,11 +540,25 @@ export function WorkPolicyPreviewPage() {
     sendRef.current = handleSend;
   }, [handleSend]);
 
+  const parseRef = useRef(handleParseLocalJsonOrBase64);
+  useEffect(() => {
+    parseRef.current = handleParseLocalJsonOrBase64;
+  }, [handleParseLocalJsonOrBase64]);
+
+  const workModeRef = useRef(workMode);
+  useEffect(() => {
+    workModeRef.current = workMode;
+  }, [workMode]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         e.preventDefault();
-        void sendRef.current();
+        if (workModeRef.current === "parse") {
+          parseRef.current();
+        } else {
+          void sendRef.current();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -566,23 +706,238 @@ export function WorkPolicyPreviewPage() {
 
       {/* Main split */}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-[440px_1fr]">
-        {/* Left: API Request Config */}
+        {/* Left: API Request Config / Local JSON & Base64 PDF Parser */}
         <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
-          <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/60 px-4 py-2.5">
-            <span className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
-              API 请求配置
-            </span>
-            <button
-              type="button"
-              onClick={handleReset}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>重置</span>
-            </button>
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/60 px-3 py-2">
+            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setWorkMode("api")}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
+                  workMode === "api"
+                    ? "bg-blue-600 text-white shadow-2xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Send className="h-3 w-3" />
+                <span>API 接口调试</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkMode("parse")}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
+                  workMode === "parse"
+                    ? "bg-blue-600 text-white shadow-2xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <FileCode2 className="h-3 w-3" />
+                <span>JSON / Base64 解析 PDF</span>
+              </button>
+            </div>
+            {workMode === "api" ? (
+              <button
+                type="button"
+                onClick={handleReset}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>重置</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setPasteInput("");
+                  handleClearResult();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>清空</span>
+              </button>
+            )}
           </div>
 
-          <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4 text-xs">
+          {workMode === "parse" ? (
+            <>
+              <input
+                ref={parseFileInputRef}
+                type="file"
+                accept=".json,.txt,.log,.b64,application/json,text/plain"
+                className="hidden"
+                onChange={(e) => void handleImportParseFile(e.target.files?.[0])}
+              />
+              <div
+                className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 text-xs"
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleImportParseFile(file);
+                }}
+              >
+                <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-blue-700">
+                      业务类型与导出命名前缀
+                    </span>
+                    <div className="flex items-center gap-3 text-xs font-semibold text-slate-800">
+                      <label className="flex cursor-pointer items-center gap-1">
+                        <input
+                          type="radio"
+                          name="parsePresetPrefix"
+                          checked={preview.preset !== "policy"}
+                          onChange={() => handleSwitchBusinessPreset("guarantee")}
+                          className="text-blue-600"
+                        />
+                        <span>电子保函</span>
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-1">
+                        <input
+                          type="radio"
+                          name="parsePresetPrefix"
+                          checked={preview.preset === "policy"}
+                          onChange={() => handleSwitchBusinessPreset("policy")}
+                          className="text-blue-600"
+                        />
+                        <span>电子保单</span>
+                      </label>
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={preview.filePrefix}
+                    onChange={(e) =>
+                      updatePreview((p) => ({ ...p, filePrefix: e.target.value }))
+                    }
+                    placeholder="下载文件名前缀（如：电子保单 / 电子保函）"
+                    className="w-full rounded-lg border border-blue-200/80 bg-white px-2.5 py-1.5 text-[11px] text-slate-800 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handlePasteFromClipboardAndParse()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                  >
+                    <ClipboardPaste className="h-3.5 w-3.5" />
+                    <span>剪贴板粘贴并解析</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => parseFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-slate-500" />
+                    <span>导入 JSON / TXT 文件</span>
+                  </button>
+                </div>
+
+                <div className="overflow-hidden rounded-xl border border-slate-200">
+                  <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                    <span className="text-[10px] font-bold tracking-wider text-slate-500">
+                      粘贴接口返回 JSON 或纯 Base64（支持拖拽 .json / .txt）
+                    </span>
+                    {pasteInput.length > 0 && (
+                      <span className="lw-nums text-[10px] text-slate-400">
+                        {fmtBytes(pasteInput.length)}
+                      </span>
+                    )}
+                  </div>
+                  <textarea
+                    rows={12}
+                    value={pasteInput}
+                    onChange={(e) => setPasteInput(e.target.value)}
+                    onPaste={(e) => {
+                      if (!parseAutoRun) return;
+                      const pasted = e.clipboardData.getData("text");
+                      if (pasted && pasted.trim().length >= 32) {
+                        window.setTimeout(() => handleParseLocalJsonOrBase64(pasted), 0);
+                      }
+                    }}
+                    placeholder={'支持直接粘贴完整响应 JSON，例如：\n{\n  "responseCode": "0000",\n  "errorMessage": "success",\n  "base64FileData": "JVBERi0xLjQK..."\n}\n\n也支持纯 Base64 字符串或 data:application/pdf;base64,...'}
+                    className="w-full resize-y bg-slate-50/70 p-2.5 font-mono text-[11px] leading-relaxed text-slate-800 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                {parseMeta && (
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5 text-[11px]">
+                    {parseMeta.matchedField && (
+                      <span className="rounded-md bg-white px-2 py-0.5 font-mono font-medium text-blue-700 shadow-2xs">
+                        字段: {parseMeta.matchedField}
+                      </span>
+                    )}
+                    {parseMeta.responseCode && (
+                      <span className="rounded-md bg-white px-2 py-0.5 font-mono font-medium text-emerald-700 shadow-2xs">
+                        code: {parseMeta.responseCode}
+                        {parseMeta.errorMessage ? ` · ${parseMeta.errorMessage}` : ""}
+                      </span>
+                    )}
+                    {parseMeta.policyNo && (
+                      <span className="rounded-md bg-white px-2 py-0.5 font-mono font-medium text-indigo-700 shadow-2xs">
+                        单号: {parseMeta.policyNo}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/50 p-2.5">
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={parseAutoRun}
+                      onChange={(e) => setParseAutoRun(e.target.checked)}
+                      className="rounded border-slate-300 text-blue-600"
+                    />
+                    <span>粘贴后自动解析并渲染 PDF</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={preview.autoSwitch}
+                      onChange={(e) =>
+                        updatePreview((p) => ({ ...p, autoSwitch: e.target.checked }))
+                      }
+                      className="rounded border-slate-300 text-blue-600"
+                    />
+                    <span>解析成功后自动切换至「PDF 预览」标签</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={parseAutoSave}
+                      onChange={(e) => setParseAutoSave(e.target.checked)}
+                      className="rounded border-slate-300 text-blue-600"
+                    />
+                    <span>解析后自动保存至「工作/保单预览」归档目录</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleParseLocalJsonOrBase64()}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                >
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  <span>解析并预览 PDF (Ctrl+Enter)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearResult}
+                  title="清空右侧预览"
+                  className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 hover:bg-slate-50 hover:text-slate-700"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4 text-xs">
             {/* Business Preset */}
             <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-2.5">
               <div className="mb-1.5 text-[11px] font-semibold text-blue-700">
@@ -969,6 +1324,8 @@ export function WorkPolicyPreviewPage() {
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           </div>
+            </>
+          )}
         </div>
 
         {/* Right: Response & PDF Preview */}
@@ -1022,9 +1379,13 @@ export function WorkPolicyPreviewPage() {
                   <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-50 to-indigo-100 text-blue-600">
                     <Send className="h-6 w-6" />
                   </div>
-                  <div className="text-sm font-semibold text-slate-900">尚未发送请求</div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    {workMode === "parse" ? "尚未解析 PDF 数据" : "尚未发送请求"}
+                  </div>
                   <div className="max-w-xs text-xs text-slate-500">
-                    在左侧选择「电子保函」或「电子保单」，确认 Headers 与 Body 后点击发送。
+                    {workMode === "parse"
+                      ? "在左侧粘贴包含 base64FileData 的 JSON 响应或纯 Base64 字符串，即可本地解码渲染并下载 PDF。"
+                      : "在左侧选择「电子保函」或「电子保单」，确认 Headers 与 Body 后点击发送，或切换至「JSON / Base64 解析 PDF」直接离线解析。"}
                   </div>
                 </div>
               ) : errorMsg ? (
@@ -1132,6 +1493,7 @@ export function WorkPolicyPreviewPage() {
                 pdfBase64={response?.isPdf ? response.pdfBase64 : null}
                 pdfBytesLen={response?.pdfBytesLen}
                 pdfSource={response?.pdfSource}
+                pageCountOverride={parseMeta?.pageCountEstimate ?? undefined}
                 suggestedFileName={suggestedFileName}
                 emptyTitle="暂无 PDF 预览"
                 emptyDesc="接口返回 PDF 流或包含 base64FileData 字段后，系统将自动解码并在此渲染 PDF。"

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -11,7 +12,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
-import { fmtBytes } from "../lib/policyTools";
+import { decodeBase64ToBytes, fmtBytes, inspectPdfBytes } from "../lib/policyTools";
+import { isTauriRuntime } from "../lib/runtimePlatform";
 
 interface PolicyPdfPreviewProps {
   pdfBase64: string | null;
@@ -20,6 +22,8 @@ interface PolicyPdfPreviewProps {
   suggestedFileName: string;
   emptyTitle: string;
   emptyDesc: string;
+  pageCountOverride?: number | null;
+  hideArchiveDir?: boolean;
 }
 
 export function PolicyPdfPreview({
@@ -29,24 +33,40 @@ export function PolicyPdfPreview({
   suggestedFileName,
   emptyTitle,
   emptyDesc,
+  pageCountOverride,
+  hideArchiveDir = false,
 }: PolicyPdfPreviewProps) {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [savingPdf, setSavingPdf] = useState(false);
   const [openingExternal, setOpeningExternal] = useState(false);
+  const isDesktop = isTauriRuntime();
 
   const blobData = useMemo(() => {
     if (!pdfBase64) return null;
     try {
-      const bin = atob(pdfBase64.replace(/\s/g, ""));
-      const u8 = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) {
-        u8[i] = bin.charCodeAt(i);
-      }
-      const blob = new Blob([u8], { type: "application/pdf" });
+      const { bytes, normalizedBase64 } = decodeBase64ToBytes(pdfBase64);
+      const inspection = inspectPdfBytes(bytes);
+      const effectiveBytes =
+        inspection.isPdfHeader && inspection.pdfHeaderOffset > 0
+          ? bytes.subarray(inspection.pdfHeaderOffset)
+          : bytes;
+      const blob = new Blob([new Uint8Array(effectiveBytes)], { type: "application/pdf" });
       const url = URL.createObjectURL(blob);
-      return { url, size: u8.length, error: null as string | null };
+      return {
+        url,
+        size: effectiveBytes.length,
+        normalizedBase64,
+        inspection,
+        error: null as string | null,
+      };
     } catch (e) {
-      return { url: "", size: 0, error: String(e) };
+      return {
+        url: "",
+        size: 0,
+        normalizedBase64: "",
+        inspection: null,
+        error: String(e instanceof Error ? e.message : e),
+      };
     }
   }, [pdfBase64]);
 
@@ -57,8 +77,25 @@ export function PolicyPdfPreview({
     };
   }, [blobData]);
 
+  const triggerBrowserDownload = () => {
+    if (!blobData?.url) return;
+    const a = document.createElement("a");
+    a.href = blobData.url;
+    a.download = suggestedFileName?.toLowerCase().endsWith(".pdf")
+      ? suggestedFileName
+      : `${suggestedFileName || "policy"}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast.success(`已导出 PDF：${a.download}`);
+  };
+
   const handleSaveAs = async () => {
-    if (!pdfBase64) return;
+    if (!pdfBase64 || !blobData?.normalizedBase64) return;
+    if (!isDesktop) {
+      triggerBrowserDownload();
+      return;
+    }
     try {
       const picked = await save({
         title: "另存为 PDF",
@@ -69,7 +106,7 @@ export function PolicyPdfPreview({
       setSavingPdf(true);
       const savedPath = await api.savePolicyPdfFile({
         filename: suggestedFileName,
-        pdfBase64,
+        pdfBase64: blobData.normalizedBase64,
         targetPath: picked,
       });
       toast.success(`已保存 PDF：${savedPath}`, {
@@ -88,10 +125,16 @@ export function PolicyPdfPreview({
   };
 
   const handleOpenExternal = async () => {
-    if (!pdfBase64) return;
+    if (!pdfBase64 || !blobData?.normalizedBase64) return;
+    if (!isDesktop) {
+      if (blobData.url) {
+        window.open(blobData.url, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
     setOpeningExternal(true);
     try {
-      await api.openPolicyPdfFile(suggestedFileName, pdfBase64);
+      await api.openPolicyPdfFile(suggestedFileName, blobData.normalizedBase64);
     } catch (e) {
       toast.error(`调用系统阅读器失败: ${String(e)}`);
     } finally {
@@ -134,12 +177,20 @@ export function PolicyPdfPreview({
   }
 
   const sizeBytes = pdfBytesLen && pdfBytesLen > 0 ? pdfBytesLen : blobData.size;
+  const pageCount = pageCountOverride ?? blobData.inspection?.pageCountEstimate ?? null;
+  const pdfVersion = blobData.inspection?.pdfVersion;
+  const isPdfHeader = blobData.inspection?.isPdfHeader ?? true;
+  const truncatedLikely = blobData.inspection?.truncatedLikely ?? false;
   const sourceLabel =
     pdfSource === "binary"
       ? "二进制 PDF 流"
       : pdfSource === "base64_json"
         ? "JSON Base64 解码"
-        : "PDF 文档";
+        : pdfSource === "raw_base64"
+          ? "纯 Base64 解码"
+          : pdfSource === "data_uri"
+            ? "Data URI 解码"
+            : "PDF 文档";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5">
@@ -148,12 +199,34 @@ export function PolicyPdfPreview({
           <span className="lw-nums inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-medium text-slate-700">
             {fmtBytes(sizeBytes)}
           </span>
+          {pdfVersion && (
+            <span className="lw-nums inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 font-medium text-indigo-700">
+              PDF {pdfVersion}
+            </span>
+          )}
+          {pageCount && pageCount > 0 && (
+            <span className="lw-nums inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-medium text-slate-700">
+              {pageCount} 页
+            </span>
+          )}
           <span className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-medium text-blue-700">
             {sourceLabel}
           </span>
-          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-700">
-            <CheckCircle2 className="h-3 w-3" />
-            <span>解析成功</span>
+          <span
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-medium ${
+              !isPdfHeader || truncatedLikely
+                ? "border-amber-200 bg-amber-50 text-amber-700"
+                : "border-emerald-200 bg-emerald-50 text-emerald-700"
+            }`}
+          >
+            {!isPdfHeader || truncatedLikely ? (
+              <AlertTriangle className="h-3 w-3" />
+            ) : (
+              <CheckCircle2 className="h-3 w-3" />
+            )}
+            <span>
+              {!isPdfHeader ? "非标准 PDF 头" : truncatedLikely ? "内容可能被截断" : "解析成功"}
+            </span>
           </span>
         </div>
 
@@ -169,7 +242,7 @@ export function PolicyPdfPreview({
             ) : (
               <ExternalLink className="h-3.5 w-3.5 text-blue-600" />
             )}
-            <span>系统阅读器打开</span>
+            <span>{isDesktop ? "系统阅读器打开" : "新窗口打开"}</span>
           </button>
 
           <button
@@ -181,14 +254,16 @@ export function PolicyPdfPreview({
             <span>全屏</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => void api.openPolicyPdfDir().catch((e) => toast.error(String(e)))}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <FolderOpen className="h-3.5 w-3.5 text-slate-500" />
-            <span>导出目录</span>
-          </button>
+          {isDesktop && !hideArchiveDir && (
+            <button
+              type="button"
+              onClick={() => void api.openPolicyPdfDir().catch((e) => toast.error(String(e)))}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-slate-500" />
+              <span>导出目录</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -206,6 +281,17 @@ export function PolicyPdfPreview({
         </div>
       </div>
 
+      {(!isPdfHeader || truncatedLikely) && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+          <span>
+            {!isPdfHeader
+              ? "解码后的字节流未以 %PDF- 开头，可能不是标准 PDF 文档（请确认 base64FileData 字段内容）。"
+              : "检测到 PDF 尾部缺少 %%EOF 结束标记，粘贴或导出的 Base64 字符串可能已被截断，请核对原始 JSON 是否完整。"}
+          </span>
+        </div>
+      )}
+
       <div
         ref={frameRef}
         className="min-h-0 flex-1 overflow-hidden rounded-xl border border-slate-300 bg-[#525659] shadow-sm"
@@ -219,7 +305,7 @@ export function PolicyPdfPreview({
       </div>
 
       <div className="text-[11px] text-slate-400">
-        提示：若浏览器内核未内嵌渲染 PDF，可点击上方「系统阅读器打开」或「另存为 PDF」直接查看。
+        提示：若浏览器内核未内嵌渲染 PDF，可点击上方「{isDesktop ? "系统阅读器打开" : "新窗口打开"}」或「另存为 PDF」直接查看。
       </div>
     </div>
   );
