@@ -99,10 +99,10 @@ jobs:
           retention-days: 90
 
   build-macos:
-    name: macOS (Apple Silicon + Intel x64 DMG · macOS 15)
+    name: macOS (Apple Silicon + Intel x64 DMG)
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
-    timeout-minutes: 45
+    runs-on: macos-15-intel
+    timeout-minutes: 50
 
     steps:
       - name: Checkout repository
@@ -122,7 +122,7 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-15-universal
+          key: macos-15-intel-universal
           workspaces: |
             src-tauri -> target
 
@@ -130,17 +130,14 @@ jobs:
         run: npm ci
 
       - name: Run Rust unit tests (macOS native)
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
-
-      - name: Build macOS Apple Silicon & Intel .app bundles
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           set -euo pipefail
-          npx tauri build --target aarch64-apple-darwin --bundles app
-          npx tauri build --target x86_64-apple-darwin --bundles app
+          cargo test --manifest-path src-tauri/Cargo.toml --lib
+          rm -rf src-tauri/target/debug
 
-      - name: Package macOS .dmg installers (aarch64 & x64)
+      - name: Build & package macOS Apple Silicon + Intel .dmg installers
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           set -euo pipefail
           VERSION=$(node -p "require('./package.json').version")
@@ -148,6 +145,8 @@ jobs:
           for pair in "aarch64-apple-darwin:aarch64" "x86_64-apple-darwin:x64"; do
             TARGET="${pair%%:*}"
             ARCH="${pair##*:}"
+            echo "=== Building ${TARGET} (${ARCH}) ==="
+            npx tauri build --target "${TARGET}" --bundles app
             APP_PATH="src-tauri/target/${TARGET}/release/bundle/macos/LifeWork.app"
             if [[ ! -d "${APP_PATH}" ]]; then
               echo "ERROR: Missing ${APP_PATH}" >&2
@@ -169,96 +168,13 @@ jobs:
             test -f "${OUT_DMG}"
             ls -lh "${OUT_DMG}"
             shasum -a 256 "${OUT_DMG}"
+            rm -rf "${STAGE}" "src-tauri/target/${TARGET}/release/bundle"
           done
 
       - name: Upload macOS DMG artifacts
         uses: actions/upload-artifact@v4
         with:
           name: LifeWork-macos-dmg
-          path: release-macos/*.dmg
-          retention-days: 90
-
-  build-macos-fallback:
-    name: macOS Fallback (Apple Silicon + Intel x64 DMG · macOS Latest)
-    needs: [build-macos]
-    if: >-
-      always() &&
-      (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') &&
-      (needs.build-macos.result == 'cancelled' || needs.build-macos.result == 'failure')
-    runs-on: macos-latest
-    timeout-minutes: 45
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: "npm"
-
-      - name: Setup Rust stable toolchain (aarch64 + x86_64)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: macos-latest-universal
-          workspaces: |
-            src-tauri -> target
-
-      - name: Install Node dependencies
-        run: npm ci
-
-      - name: Run Rust unit tests (macOS native)
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
-
-      - name: Build macOS Apple Silicon & Intel .app bundles
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: |
-          set -euo pipefail
-          npx tauri build --target aarch64-apple-darwin --bundles app
-          npx tauri build --target x86_64-apple-darwin --bundles app
-
-      - name: Package macOS .dmg installers (aarch64 & x64)
-        run: |
-          set -euo pipefail
-          VERSION=$(node -p "require('./package.json').version")
-          mkdir -p release-macos
-          for pair in "aarch64-apple-darwin:aarch64" "x86_64-apple-darwin:x64"; do
-            TARGET="${pair%%:*}"
-            ARCH="${pair##*:}"
-            APP_PATH="src-tauri/target/${TARGET}/release/bundle/macos/LifeWork.app"
-            if [[ ! -d "${APP_PATH}" ]]; then
-              echo "ERROR: Missing ${APP_PATH}" >&2
-              exit 1
-            fi
-            STAGE="dmg-stage-${ARCH}"
-            rm -rf "${STAGE}"
-            mkdir -p "${STAGE}"
-            cp -R "${APP_PATH}" "${STAGE}/LifeWork.app"
-            ln -s /Applications "${STAGE}/Applications"
-            OUT_DMG="release-macos/LifeWork_${VERSION}_${ARCH}.dmg"
-            for attempt in 1 2 3; do
-              if hdiutil create -volname "LifeWork" -srcfolder "${STAGE}" -ov -format UDZO "${OUT_DMG}"; then
-                break
-              fi
-              echo "hdiutil retry ${attempt}..."
-              sleep 3
-            done
-            test -f "${OUT_DMG}"
-            ls -lh "${OUT_DMG}"
-            shasum -a 256 "${OUT_DMG}"
-          done
-
-      - name: Upload macOS DMG artifacts (fallback)
-        uses: actions/upload-artifact@v4
-        with:
-          name: LifeWork-macos-dmg-fallback
           path: release-macos/*.dmg
           retention-days: 90
 
@@ -378,14 +294,8 @@ jobs:
 
   publish-release:
     name: Publish Multi-Platform GitHub Release
-    needs: [build-windows, build-macos, build-macos-fallback, build-linux, build-harmonyos]
-    if: >-
-      always() &&
-      (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') &&
-      needs.build-windows.result == 'success' &&
-      needs.build-linux.result == 'success' &&
-      needs.build-harmonyos.result == 'success' &&
-      (needs.build-macos.result == 'success' || needs.build-macos-fallback.result == 'success')
+    needs: [build-windows, build-macos, build-linux, build-harmonyos]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
