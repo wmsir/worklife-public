@@ -20,44 +20,126 @@ const LOGIN_INIT_SCRIPT: &str = r#"
   if (window.__lwLoginInitInstalled) return;
   window.__lwLoginInitInstalled = true;
 
+  var isTopFrame = false;
+  try {
+    isTopFrame = window.self === window.top;
+  } catch (_) {
+    isTopFrame = false;
+  }
+
   var noticeTimer = null;
+  var removeTimer = null;
+
+  function dismissNotice() {
+    if (noticeTimer) {
+      clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
+    if (removeTimer) {
+      clearTimeout(removeTimer);
+      removeTimer = null;
+    }
+    var el = document.getElementById("__lw_http_notice_banner");
+    if (!el) return;
+    el.style.opacity = "0";
+    el.style.pointerEvents = "none";
+    removeTimer = setTimeout(function () {
+      var cur = document.getElementById("__lw_http_notice_banner");
+      if (cur && cur.parentNode) cur.parentNode.removeChild(cur);
+    }, 240);
+  }
+
+  function hasVisualOverlap(boxLeft, boxTop, boxRight, boxBottom) {
+    try {
+      var nodes = document.querySelectorAll("iframe, canvas, img, svg");
+      for (var i = 0; i < nodes.length; i++) {
+        var r = nodes[i].getBoundingClientRect();
+        if (r.width < 90 || r.height < 90) continue;
+        // Ignore full-page background images/containers
+        if (r.width > window.innerWidth * 0.85 && r.height > window.innerHeight * 0.85) continue;
+        var hit = !(r.right <= boxLeft || r.left >= boxRight || r.bottom <= boxTop || r.top >= boxBottom);
+        if (hit) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function showNonBlockingNotice(msg) {
     try {
+      // Never inject any floating banner inside nested iframes (e.g. SSO QR-code iframe)
+      if (!isTopFrame) return;
       var text = String(msg || "").trim();
       if (!text) return;
       var attach = function () {
+        var vw = window.innerWidth || 0;
+        var vh = window.innerHeight || 0;
+        // Skip floating toast on narrow/compact viewports where window title already conveys guidance
+        if (vw < 520 || vh < 420) return;
+
         var host = document.body || document.documentElement;
         if (!host) return;
+
+        var estW = Math.min(440, Math.max(240, vw - 32));
+        var estH = 44;
+        var marginR = 16;
+        var marginB = 14;
+        var anchorSide = "right";
+        if (hasVisualOverlap(vw - marginR - estW, vh - marginB - estH, vw - marginR, vh - marginB)) {
+          if (!hasVisualOverlap(marginR, vh - marginB - estH, marginR + estW, vh - marginB)) {
+            anchorSide = "left";
+          } else {
+            // Both bottom corners overlap visual elements (e.g. QR code/canvas); skip banner completely
+            return;
+          }
+        }
+
+        if (removeTimer) {
+          clearTimeout(removeTimer);
+          removeTimer = null;
+        }
+
         var el = document.getElementById("__lw_http_notice_banner");
         if (!el) {
           el = document.createElement("div");
           el.id = "__lw_http_notice_banner";
-          el.style.cssText = [
-            "position:fixed",
-            "top:12px",
-            "left:50%",
-            "transform:translateX(-50%)",
-            "z-index:2147483647",
-            "pointer-events:none",
-            "max-width:86vw",
-            "padding:8px 14px",
-            "border-radius:10px",
-            "background:rgba(15,23,42,0.88)",
-            "color:#f8fafc",
-            "font:500 12px/1.4 'Microsoft YaHei',system-ui,sans-serif",
-            "box-shadow:0 8px 24px rgba(15,23,42,0.22)",
-            "border:1px solid rgba(148,163,184,0.3)",
-            "transition:opacity 0.25s ease",
-            "opacity:1"
-          ].join(";");
+          el.title = "点击关闭提示";
+          el.onclick = dismissNotice;
           host.appendChild(el);
         }
-        el.textContent = text;
-        el.style.opacity = "1";
+
+        el.style.cssText = [
+          "position:fixed",
+          "bottom:" + marginB + "px",
+          anchorSide === "right" ? "right:" + marginR + "px" : "left:" + marginR + "px",
+          "z-index:2147483647",
+          "pointer-events:auto",
+          "cursor:pointer",
+          "display:inline-flex",
+          "align-items:center",
+          "gap:8px",
+          "max-width:min(440px,calc(100vw - 32px))",
+          "padding:7px 12px",
+          "border-radius:10px",
+          "background:rgba(15,23,42,0.88)",
+          "color:#f8fafc",
+          "font:500 12px/1.4 'Microsoft YaHei',system-ui,sans-serif",
+          "box-shadow:0 8px 24px rgba(15,23,42,0.22)",
+          "border:1px solid rgba(148,163,184,0.3)",
+          "transition:opacity 0.22s ease",
+          "opacity:1"
+        ].join(";");
+
+        el.textContent = "";
+        var span = document.createElement("span");
+        span.textContent = text;
+        var closeBtn = document.createElement("span");
+        closeBtn.textContent = "×";
+        closeBtn.style.cssText = "font-size:14px;line-height:1;opacity:0.75;padding-left:2px;flex-shrink:0;";
+        el.appendChild(span);
+        el.appendChild(closeBtn);
+
         if (noticeTimer) clearTimeout(noticeTimer);
-        noticeTimer = setTimeout(function () {
-          if (el) el.style.opacity = "0";
-        }, 4800);
+        noticeTimer = setTimeout(dismissNotice, 3600);
       };
       if (document.body || document.documentElement) {
         attach();
@@ -91,9 +173,9 @@ const LOGIN_INIT_SCRIPT: &str = r#"
     return origConfirm ? origConfirm(msg) : true;
   };
 
-  if (window.location && window.location.protocol === "http:") {
+  if (isTopFrame && window.location && window.location.protocol === "http:") {
     var triggerInitialNotice = function () {
-      showNonBlockingNotice("提示：当前通过 HTTP 协议连接内网，直接扫码或输入账号登录即可，成功后将自动同步并关闭弹窗");
+      showNonBlockingNotice("HTTP 内网连接：直接扫码或输入账号登录，成功后自动同步并关闭弹窗");
     };
     if (document.readyState === "loading") {
       window.addEventListener("DOMContentLoaded", triggerInitialNotice, { once: true });
@@ -685,4 +767,24 @@ pub async fn logout(app: AppHandle) -> Result<(), String> {
         .await;
     emit_app_log(&app, "🚪 已退出 DevOps 登录");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LOGIN_INIT_SCRIPT;
+
+    #[test]
+    fn test_login_init_script_guards_subframes_and_avoids_qr_obstruction() {
+        // Must only render visual banners in the top-level document, never inside QR iframes.
+        assert!(LOGIN_INIT_SCRIPT.contains("window.self === window.top"));
+        assert!(LOGIN_INIT_SCRIPT.contains("if (!isTopFrame) return;"));
+        // Must not pin a top-center banner that overlaps login headers/QR codes.
+        assert!(!LOGIN_INIT_SCRIPT.contains("\"top:12px\""));
+        assert!(!LOGIN_INIT_SCRIPT.contains("\"translateX(-50%)\""));
+        // Must anchor to bottom corner with visual overlap avoidance and click-to-dismiss cleanup.
+        assert!(LOGIN_INIT_SCRIPT.contains("\"bottom:\" + marginB + \"px\""));
+        assert!(LOGIN_INIT_SCRIPT.contains("hasVisualOverlap"));
+        assert!(LOGIN_INIT_SCRIPT.contains("el.onclick = dismissNotice;"));
+        assert!(LOGIN_INIT_SCRIPT.contains("removeChild(cur)"));
+    }
 }

@@ -2,6 +2,13 @@
 
 All notable changes to **LifeWork Studio** are documented in this file.
 
+## [0.9.4] - 2026-12-31 (Prevent QR Code Obstruction in Login Window)
+
+### Fixed
+- **QR Code Login Notice Obstruction (`src-tauri/src/login.rs`)**:
+  - Restricted the injected HTTP login notice banner in `LOGIN_INIT_SCRIPT` strictly to the top-level document (`window.self === window.top`), preventing WebView2 from injecting the floating prompt inside nested SSO / WeChat QR-code `<iframe>` elements where it overlapped the QR code.
+  - Moved the top-frame notice from top-center to a compact, click-to-dismiss bottom-right corner pill (`×` button, auto-removes from DOM after 3.6s) with automatic QR/canvas/iframe overlap avoidance and compact-viewport suppression so it can never cover the QR code.
+
 ## [0.9.3] - 2026-12-25 (Direct Electronic Policy / Guarantee JSON & Base64 to PDF Parser)
 
 ### Added
